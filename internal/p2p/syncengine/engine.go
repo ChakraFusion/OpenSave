@@ -1603,8 +1603,10 @@ func (e *Engine) applyLocalDeletions(gameID string, root syncRoot, d Decision) {
 	// Defence in depth. A removed file is not walked on the next pass, so no
 	// cached entry for it can be served; this keeps the rule "every writer
 	// invalidates" true without exception, which is cheaper to maintain than
-	// a list of which writers are exempt and why.
-	defer delta.InvalidateRoot(root.Path)
+	// a list of which writers are exempt and why. Only what is removed: the
+	// rest of the save is as it was.
+	var touched []string
+	defer func() { delta.InvalidateFiles(root.Path, touched) }()
 
 	for _, relPath := range d.FilesToDeleteLocally {
 		if !delta.IsSafePath(root.Path, relPath) {
@@ -1614,6 +1616,7 @@ func (e *Engine) applyLocalDeletions(gameID string, root syncRoot, d Decision) {
 		// Same resolution as the pull path: the file to delete is whichever
 		// spelling this disk actually holds.
 		full := delta.LocalNameFor(root.Path, relPath)
+		touched = append(touched, full)
 		_ = os.Chmod(full, 0o666)
 		owntouch.MarkRemoved(full)
 		if err := os.Remove(full); err == nil {
@@ -1629,6 +1632,7 @@ func (e *Engine) applyLocalDeletions(gameID string, root syncRoot, d Decision) {
 			continue
 		}
 		full := delta.LocalNameFor(root.Path, relDir)
+		touched = append(touched, full)
 		if info, err := os.Stat(full); err == nil && info.IsDir() {
 			owntouch.MarkRemoved(full)
 			if err := os.Remove(full); err == nil { // only removes empty dirs, matching rmdirSync
@@ -1722,15 +1726,17 @@ func (e *Engine) pullFiles(ctx context.Context, peer Peer, gameID string, game s
 	// paths. Every pulled file is written and then stamped with the PEER'S
 	// modification time (see the Chtimes below), which can be OLDER than what
 	// this device had — so a size-and-mtime check can genuinely fail to
-	// notice that the bytes changed. Dropping the folder is what makes the
-	// cache safe here.
+	// notice that the bytes changed. Dropping every file it writes is what
+	// makes the cache safe here. Those and no others: dropping the folder read
+	// the whole save again for each file another device changed.
 	//
 	// Nothing reads this save for a sync until the pull is done (settle.go).
 	// Taken before the invalidation is deferred, so it is let go after it.
 	defer e.Writing(gameID)()
 	// Deferred, so a partial pull — which has still written files —
 	// invalidates too.
-	defer delta.InvalidateRoot(root.Path)
+	var touched []string
+	defer func() { delta.InvalidateFiles(root.Path, touched) }()
 
 	deviceName := e.deviceName()
 	if e.Progress.OnSyncStart != nil {
@@ -1895,6 +1901,7 @@ func (e *Engine) pullFiles(ctx context.Context, peer Peer, gameID string, game s
 		if isFile, _ := delta.ResolveLocalSaveFilePath(root.Path); isFile {
 			localFilePath = root.Path // single-file save mode
 		}
+		touched = append(touched, localFilePath) // before it is written: a pull may fail part-way
 		if err := e.pullFile(ctx, peer, FileRef{GameID: gameID, Root: root.Name, RelPath: relPath}, localFilePath,
 			remoteFile, indices, throttle, tracker, reportProgress); err != nil {
 			return e.noteUnwritable(gameID, game.Name, root.Path, filepath.Dir(localFilePath), err)
