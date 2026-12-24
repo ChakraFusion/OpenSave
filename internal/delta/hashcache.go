@@ -238,6 +238,9 @@ var hashCache = struct {
 	sync.Mutex
 	entries map[cacheKey]cacheEntry
 	bytes   int
+	// unsaved counts the entries new or changed since the cache was last
+	// written to disk (hashcache_keep.go).
+	unsaved int
 	recheck recheckBudget
 }{entries: map[cacheKey]cacheEntry{}}
 
@@ -320,6 +323,14 @@ func cachedHashFile(path string, info os.FileInfo) (FileEntry, error) {
 	return entry, nil
 }
 
+// sameContent reports whether two entries are of the same bytes.
+func (e cacheEntry) sameContent(o cacheEntry) bool {
+	if e.whole == nil && o.whole == nil {
+		return e.hash == o.hash
+	}
+	return e.file().Hash == o.file().Hash
+}
+
 func entryCost(e FileEntry) int {
 	return 128 + len(e.Blocks)*approxBlockCost
 }
@@ -366,8 +377,13 @@ func store(key cacheKey, e cacheEntry) {
 	key.name = strings.Clone(key.name) // not the whole path it is cut from
 	hashCache.Lock()
 	defer hashCache.Unlock()
-	if old, ok := hashCache.entries[key]; ok {
+	old, had := hashCache.entries[key]
+	if had {
 		hashCache.bytes -= old.cost
+	}
+	// A re-read that found the same is nothing new to save.
+	if !had || old.stamp != e.stamp || !old.sameContent(e) {
+		hashCache.unsaved++
 	}
 	hashCache.entries[key] = e
 	hashCache.bytes += e.cost
@@ -459,6 +475,7 @@ func ClearHashCache() {
 	defer hashCache.Unlock()
 	hashCache.entries = map[cacheKey]cacheEntry{}
 	hashCache.bytes = 0
+	hashCache.unsaved = 0
 	hashCache.recheck = recheckBudget{}
 }
 

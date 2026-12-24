@@ -54,6 +54,9 @@ type Daemon struct {
 	Log       *logging.Logger
 
 	opts Options
+	// hashesKept is set once Start has read the hashes an earlier run kept:
+	// only a daemon that ran writes them back (hashes.go).
+	hashesKept bool
 
 	// OnGameChanged fires after a watcher-triggered auto-snapshot (in
 	// addition to the built-in P2P sync kick). May be reassigned before
@@ -351,6 +354,7 @@ func (d *Daemon) Start() error {
 	// hundred — and too small is the expensive direction, because the cache
 	// then evicts entries it is about to want and starts re-reading saves.
 	delta.SetHashCacheBudgetForGames(len(games))
+	d.loadHashes()
 
 	// Before anything is watched or compared.
 	d.adoptExclusionView(games)
@@ -445,6 +449,8 @@ func (d *Daemon) Start() error {
 			}
 		}
 	})
+
+	d.P2P.GoSync(d.keepHashes)
 
 	// The database file gives back the space of what was deleted from it
 	// (store/compact.go): shortly after start, out of the way of everything a
@@ -633,6 +639,8 @@ func (d *Daemon) Stop() {
 	if !d.uploads.Wait(uploadDrainTimeout) {
 		d.Log.Log("warn", "a cloud upload was still running at shutdown; it may be incomplete")
 	}
+
+	d.saveHashes()
 
 	d.Store.Close()
 	d.Log.Close()
