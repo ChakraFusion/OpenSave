@@ -6,9 +6,51 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/opensave/opensave/internal/delta"
 )
+
+// Confirming again what is already agreed records nothing new until the time
+// shown has aged; a changed save is looked at in full.
+func TestStillInSync_StampsSeldomAndNotForAChange(t *testing.T) {
+	env, _ := setupIfHashEngine(t)
+	ctx := context.Background()
+	write(t, env.localDir, "save.dat", "same")
+	write(t, env.remoteDir, "save.dat", "same")
+	if _, err := env.engine.SyncGame(ctx, "game1", []Peer{env.peer}); err != nil {
+		t.Fatal(err)
+	}
+	game, err := env.store.GetGame("game1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agreed := env.store.GetAgreedHash("game1", env.peer.ID)
+	env.engine.ConfirmInSync(ctx, "game1", env.peer, agreed) // once in full
+	told := 0
+	env.engine.Progress.OnSyncConfirmed = func(string) { told++ }
+
+	for range 3 {
+		if !env.engine.stillInSync(ctx, game, env.peer, agreed) {
+			t.Fatal("an agreed, unchanged save was not recognised")
+		}
+	}
+	if told != 0 {
+		t.Errorf("a time just recorded was recorded %d times again", told)
+	}
+	env.engine.stamped[servedKey("game1", env.peer.ID)] = time.Now().Add(-stampEvery - time.Second)
+	if !env.engine.stillInSync(ctx, game, env.peer, agreed) || told != 1 {
+		t.Errorf("an aged time was recorded %d times, want 1", told)
+	}
+
+	if env.engine.stillInSync(ctx, game, env.peer, "another hash") {
+		t.Error("a hash never agreed on was taken for the agreed one")
+	}
+	write(t, env.localDir, "save.dat", "changed")
+	if env.engine.stillInSync(ctx, game, env.peer, agreed) {
+		t.Error("a changed save was taken for the agreed one")
+	}
+}
 
 // A save emptied before the filesystem has said so: the remembered state still
 // says it holds files, and the sync must not carry the deletion over.

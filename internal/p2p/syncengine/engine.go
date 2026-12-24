@@ -88,6 +88,9 @@ type Result struct {
 	Direction string `json:"direction"`
 	PeerID    string `json:"peerId,omitempty"`
 	PeerName  string `json:"peerName,omitempty"`
+
+	// unmoved: found as it was the last time the two agreed (quick.go).
+	unmoved bool
 }
 
 // Engine orchestrates sync runs. Construct with New.
@@ -134,6 +137,11 @@ type Engine struct {
 	topologyMutations map[string]bool
 	// writtenAt is when a sync last stopped writing each game (BeingWritten).
 	writtenAt map[string]time.Time
+	// stampedMu guards stamped: when each game was last recorded as synced
+	// with each device, by servedKey (unmoved.go).
+	stampedMu sync.Mutex
+	stamped   map[string]time.Time
+
 	// heldMu guards heldBy: which snapshot was found to hold a game's save,
 	// and the content hash that save had (heldBySnapshot).
 	heldMu sync.Mutex
@@ -431,7 +439,11 @@ func (e *Engine) SyncGame(ctx context.Context, gameID string, onlinePeers []Peer
 			// to answer.
 			_ = e.Store.UpdatePeerLastSynced(peer.ID, syncedNow())
 		default:
-			e.recordSynced(gameID, peer.ID)
+			if res.unmoved {
+				e.recordStillSynced(gameID, peer.ID)
+			} else {
+				e.recordSynced(gameID, peer.ID)
+			}
 		}
 	}
 
@@ -484,6 +496,16 @@ func (e *Engine) recordSynced(gameID, peerID string) {
 func (e *Engine) recordSyncedAt(gameID, peerID, ts string) {
 	_ = e.Store.UpdatePeerLastSynced(peerID, ts)
 	_ = e.Store.UpdateGamePeerLastSynced(gameID, peerID, ts)
+	e.noteStamped(gameID, peerID)
+}
+
+func (e *Engine) noteStamped(gameID, peerID string) {
+	e.stampedMu.Lock()
+	if e.stamped == nil {
+		e.stamped = map[string]time.Time{}
+	}
+	e.stamped[servedKey(gameID, peerID)] = time.Now()
+	e.stampedMu.Unlock()
 }
 
 // SyncWithPeer runs the full state machine against a single peer.
@@ -1407,6 +1429,9 @@ func IntersectLineage(local, remote delta.Manifest) (files, dirs []string) {
 func (e *Engine) ConfirmInSync(ctx context.Context, gameID string, peer Peer, claimedHash string) {
 	game, err := e.Store.GetGame(gameID)
 	if err != nil {
+		return
+	}
+	if e.stillInSync(ctx, game, peer, claimedHash) {
 		return
 	}
 	// What is recorded here is what both devices hold, so it is read from a

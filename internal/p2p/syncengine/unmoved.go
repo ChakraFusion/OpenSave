@@ -2,10 +2,37 @@ package syncengine
 
 import (
 	"context"
+	"time"
 
 	"github.com/opensave/opensave/internal/delta"
 	"github.com/opensave/opensave/internal/store"
 )
+
+// A game that is the same on both devices, and was the last time they looked,
+// is confirmed so every minute. This is that case, done without walking the
+// save or rewriting what is already recorded (see also quick.go).
+
+// stampEvery is how often "still in sync" is written down. The time is shown
+// to people and nothing is decided more loosely for its being a little old;
+// written at every confirmation, it was a write to the database per game and
+// device, twice a minute, and the dashboard drawn again for each.
+const stampEvery = 5 * time.Minute
+
+// recordStillSynced is recordSynced for a game that did not move: only when
+// what is recorded has aged. Reports whether it was written.
+func (e *Engine) recordStillSynced(gameID, peerID string) bool {
+	e.stampedMu.Lock()
+	at, ok := e.stamped[servedKey(gameID, peerID)]
+	e.stampedMu.Unlock()
+	if ok && time.Since(at) < stampEvery {
+		return false
+	}
+	ts := syncedNow()
+	_ = e.Store.UpdatePeerLastSynced(peerID, ts)
+	_ = e.Store.NoteGameStillSynced(gameID, peerID, ts)
+	e.noteStamped(gameID, peerID)
+	return true
+}
 
 // oneFolderNoRules reports whether a game's ManifestHash is the whole of what
 // is compared for it: no other save locations, nothing left out.
@@ -23,6 +50,24 @@ func (e *Engine) currentHash(ctx context.Context, game store.Game) (hash string,
 	}
 	defer done()
 	return delta.CurrentHash(game.SavePath)
+}
+
+// stillInSync handles a peer's "in-sync" report about a state already agreed
+// on with it and still held here, with the list of what both hold recorded for
+// it: nothing is left to record but the time. False for anything else, which ConfirmInSync looks at.
+func (e *Engine) stillInSync(ctx context.Context, game store.Game, peer Peer, claimedHash string) bool {
+	if claimedHash == "" || e.Store.GetAgreedHash(game.ID, peer.ID) != claimedHash || !e.oneFolderNoRules(game.ID) ||
+		!e.Store.SharedWhole(game.ID, peer.ID, claimedHash) {
+		return false
+	}
+	hash, _, err := e.currentHash(ctx, game)
+	if err != nil || hash != claimedHash {
+		return false
+	}
+	if e.recordStillSynced(game.ID, peer.ID) {
+		e.notifySyncConfirmed(game.ID)
+	}
+	return true
 }
 
 // recordAgreed records a state both devices hold: the base, and as shared

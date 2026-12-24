@@ -74,5 +74,5 @@ func (e *Engine) quickInSync(ctx context.Context, gameID string, game store.Game
 		e.recordMirrorSnapshot(gameID, game, peer, *resp.LatestSnapshot,
 			fmt.Sprintf("Synced from peer: %s (%s)", peer.Name, resp.LatestSnapshot.Comment))
 	}
-	return Result{Status: "in_sync", Direction: "none"}, true, nil
+	return Result{Status: "in_sync", Direction: "none", unmoved: true}, true, nil
 }

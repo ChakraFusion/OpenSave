@@ -424,6 +424,7 @@ func (s *Store) UpdateGamePeerLastSynced(gameID, peerID, timestampISO8601 string
 	if err != nil {
 		return fmt.Errorf("update game last_synced %s/%s: %w", gameID, peerID, err)
 	}
+	s.still.noteWritten(gameID, peerID, timestampISO8601)
 	return nil
 }
 
@@ -443,7 +444,7 @@ func (s *Store) GameLastSynced(gameID string) (map[string]string, error) {
 	}
 	out := make(map[string]string, len(rows))
 	for _, r := range rows {
-		out[r.PeerID] = r.LastSynced
+		out[r.PeerID] = s.still.newer(gameID, r.PeerID, r.LastSynced)
 	}
 	return out, nil
 }
