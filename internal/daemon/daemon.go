@@ -446,6 +446,8 @@ func (d *Daemon) Start() error {
 		}
 	})
 
+	d.P2P.GoSync(d.trimMemory)
+
 	// The database file gives back the space of what was deleted from it
 	// (store/compact.go): shortly after start, out of the way of everything a
 	// start does, and hourly after that. A database from an older build is
