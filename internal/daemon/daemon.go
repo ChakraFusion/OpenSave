@@ -481,6 +481,29 @@ func (d *Daemon) Start() error {
 		}
 	})
 
+	// Find each game's settings by what they hold (detectsettings.go): a few
+	// minutes after start, then hourly for whatever is due.
+	d.P2P.GoSync(func(ctx context.Context) {
+		first := time.NewTimer(newGameFirstScan)
+		defer first.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-first.C:
+			d.detectSettingsDue(ctx)
+		}
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				d.detectSettingsDue(ctx)
+			}
+		}
+	})
+
 	// Ask the paired devices for the play sessions they have ended since
 	// last asked, so Activity can say how long a game was played on each
 	// (p2p/playsessions.go): soon after start, then every few minutes.

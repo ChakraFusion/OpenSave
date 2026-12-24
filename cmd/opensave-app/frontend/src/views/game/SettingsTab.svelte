@@ -62,6 +62,15 @@
   };
   $: sourceOf = (s) =>
     s.source === 'database' ? $t('game.config.sourceDatabase') : $t(s.source === 'detected' ? 'game.config.sourceDetected' : 'game.config.sourceSave', { reason: why(s) });
+  // Files found by what they hold: suggested, and still syncing, until
+  // answered here. A wrong guess must not quietly stop part of a save syncing.
+  $: suggested = game.suggestedSettings ?? [];
+  function decide(s, keepHere) {
+    const path = s.pattern.replace(/^\//, '');
+    const done = $t(keepHere ? 'game.config.keptHere' : 'game.config.keptSyncing', { file: path });
+    return run(done, () => api.post(`/api/games/${game.id}/suggested-settings`, { path, keepHere }));
+  }
+
   let locations = [];
 
   // What was last saved, to tell whether anything waits to be.
@@ -230,6 +239,21 @@
     <SettingRow label={$t('game.config.autoSync')} hint={$t('game.settings.autoSyncHint')}>
       <Switch checked={cfg.autoSync} label={$t('game.config.autoSync')} on:change={(e) => (cfg.autoSync = e.detail)} />
     </SettingRow>
+    {#if suggested.length > 0}
+      <SettingRow label={$t('game.config.suggestedSettings')} hint={$t('game.config.suggestedHint')} more={$t('game.config.suggestedMore')}>
+        <ul class="device-settings" slot="below">
+          {#each suggested as s (s.pattern)}
+            <li>
+              <code>{s.pattern.replace(/^\//, '')}</code><span>{why(s)}</span>
+              <span class="decide">
+                <button class="btn small" disabled={$busy} on:click={() => decide(s, true)}>{$t('game.config.keepHere')}</button>
+                <button class="btn small ghost" disabled={$busy} on:click={() => decide(s, false)}>{$t('game.config.keepSyncing')}</button>
+              </span>
+            </li>
+          {/each}
+        </ul>
+      </SettingRow>
+    {/if}
     {#if deviceSettings.length > 0}
       <SettingRow
         label={$t('game.config.syncDeviceSettings')}
@@ -307,6 +331,7 @@
   .device-settings li {
     display: flex;
     flex-wrap: wrap;
+    align-items: baseline;
     gap: 2px 10px;
     padding: 2px 0;
   }
@@ -315,6 +340,11 @@
   }
   .device-settings span {
     color: var(--text-faint);
+  }
+  .device-settings .decide {
+    display: inline-flex;
+    gap: 6px;
+    margin-left: auto;
   }
   .sections {
     display: flex;

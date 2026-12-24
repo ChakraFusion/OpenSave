@@ -643,6 +643,9 @@ func (s *Server) gamePayload(g store.Game) map[string]any {
 		// be part of the save as well.
 		"deviceSettings":     daemon.DeviceSettingPatterns(settings),
 		"deviceSettingsFrom": settings,
+		// Found by what they hold, and waiting to be confirmed; they keep
+		// syncing meanwhile (daemon.SuggestedSettings).
+		"suggestedSettings":  s.Daemon.SuggestedSettings(g),
 		"syncDeviceSettings": g.SyncDeviceSettings,
 		"branches":           branches,
 		"createdAt":          g.CreatedAt,
