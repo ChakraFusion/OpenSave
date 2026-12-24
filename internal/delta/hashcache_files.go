@@ -26,7 +26,11 @@ import (
 //
 // A caller that does not know what changed calls InvalidateRoot.
 func InvalidateFiles(root string, paths []string) {
-	if len(paths) == 0 || strings.TrimSpace(root) == "" {
+	if strings.TrimSpace(root) == "" {
+		return
+	}
+	disturbedUnder(root) // even with no file named: folders may have changed
+	if len(paths) == 0 {
 		return
 	}
 	root = filepath.Clean(root)

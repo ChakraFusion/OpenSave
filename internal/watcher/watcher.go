@@ -228,6 +228,10 @@ type gameWatch struct {
 	// registerFolders when an Add fails.
 	rewatch atomic.Bool
 
+	// stopped and busy: the event loop is taking no events, for good or while it
+	// looks at a burst, so the watch cannot say that nothing changed (whole).
+	stopped, busy atomic.Bool
+
 	// What the burst since the last snapshot check was made of: changes
 	// OpenSave applied itself (owntouch), anything else, or both. Read and
 	// written only by the event loop.
@@ -533,6 +537,10 @@ func (e *Engine) WatchWithLocations(gameID, savePath string, extra map[string]st
 		gw.rescan <- struct{}{} // buffered and empty: cannot block
 	}
 	e.games[gameID] = gw
+	// Under the lock, so that a stop cannot come before it.
+	for _, root := range gw.roots() {
+		delta.WatchBegan(root, gw.whole)
+	}
 	e.mu.Unlock()
 	go e.run(ctx, gw)
 
@@ -628,6 +636,10 @@ var ErrSaveFolderMissing = errors.New("the save folder is not there")
 const watchStopTimeout = 5 * time.Second
 
 func (gw *gameWatch) stop() {
+	gw.stopped.Store(true)
+	for _, root := range gw.roots() {
+		delta.WatchEnded(root)
+	}
 	// Cancel BEFORE closing, so the guard in addRecursive sees the cancelled
 	// context and stops issuing new Adds. Closing is what actually wakes the
 	// loop — it closes the Events channel, which the select treats as "the
@@ -765,6 +777,7 @@ func (e *Engine) run(ctx context.Context, gw *gameWatch) {
 			if !ok {
 				return
 			}
+			gw.disturbed(event)
 			if !gw.eventRelevant(event) {
 				continue
 			}
@@ -807,6 +820,7 @@ func (e *Engine) run(ctx context.Context, gw *gameWatch) {
 			resetDebounce()
 
 		case <-gw.rescan:
+			gw.disturbedAll()
 			// Folders just came under watch, or the watch started on a folder
 			// that was busy. Anything written into a folder before its watch
 			// existed raised no event of its own, so read the tree again once
@@ -827,6 +841,7 @@ func (e *Engine) run(ctx context.Context, gw *gameWatch) {
 			if !ok {
 				return
 			}
+			gw.disturbedAll()
 			// Errors were being discarded entirely, which mattered most for
 			// the one that means "events were dropped": after an overflow we
 			// know something changed and not what, so ignoring it loses the
@@ -910,7 +925,11 @@ func (e *Engine) run(ctx context.Context, gw *gameWatch) {
 			gw.dropTouched()
 			ownOnly := gw.ownEvents && !gw.otherEvents
 			gw.ownEvents, gw.otherEvents = false, false
+			gw.busy.Store(true)
 			e.handleChangeFrom(ctx, gw, ownOnly)
+			// What happened meanwhile is still queued as events.
+			gw.disturbedAll()
+			gw.busy.Store(false)
 		}
 	}
 }
