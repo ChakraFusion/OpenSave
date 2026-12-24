@@ -338,7 +338,7 @@ func TestHashCacheBudget_ShrinkingEvictsNow(t *testing.T) {
 //
 // Deliberately NOT tested here: a program that rewrites a file and then puts
 // the OLD mtime back. That defeats any stamp-based cache by construction, and
-// is what cacheMaxAge — the hourly forced re-read — exists for.
+// is what cacheMaxAge — the daily forced re-read — exists for.
 func TestHashCache_ARewriteInTheSameTickIsNotServedStale(t *testing.T) {
 	ClearHashCache()
 	dir := t.TempDir()

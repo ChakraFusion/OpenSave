@@ -140,8 +140,14 @@ func HashCacheBudget() int {
 // restores a file's mtime after writing it, or writes the same number of
 // bytes within the same nanosecond stamp, would be missed. Syncthing has the
 // same exposure and answers it the same way, with a periodic full rescan.
-// This is that rescan, staggered per file rather than run as one sweep.
-const cacheMaxAge = time.Hour
+// This is that rescan, a share of the files at a time (recheckLocked).
+//
+// A day. While OpenSave runs, a write to a watched save is reported by the
+// filesystem and that file is read again whatever its stamp says (InvalidateFiles),
+// so this is for a write that kept the stamp and was not reported either. Every
+// hour it read a save of 238,000 files over and over: 250 MB a minute, on a
+// device doing nothing.
+const cacheMaxAge = 24 * time.Hour
 
 // approxBlockCost is the per-block memory charge: the struct's two ints and a
 // string header, plus the 64 hex characters of the hash itself.
@@ -179,6 +185,7 @@ var hashCache = struct {
 	sync.Mutex
 	entries map[string]cacheEntry
 	bytes   int
+	recheck recheckBudget
 }{entries: map[string]cacheEntry{}}
 
 // cachedHashFile returns the hash of path, reusing a previous result when the
@@ -217,8 +224,9 @@ func cachedHashFile(path string, info os.FileInfo) (FileEntry, error) {
 
 	hashCache.Lock()
 	hit, ok := hashCache.entries[key]
-	if ok && hit.stamp == stamp && time.Since(hit.storedAt) < cacheMaxAge {
-		hit.usedAt = time.Now()
+	now := time.Now()
+	if ok && hit.stamp == stamp && (now.Sub(hit.storedAt) < cacheMaxAge || !recheckLocked(hit, now)) {
+		hit.usedAt = now
 		hashCache.entries[key] = hit
 		hashCache.Unlock()
 		return hit.entry, nil
@@ -387,6 +395,7 @@ func ClearHashCache() {
 	defer hashCache.Unlock()
 	hashCache.entries = map[string]cacheEntry{}
 	hashCache.bytes = 0
+	hashCache.recheck = recheckBudget{}
 }
 
 // hashCacheStats reports what the cache holds, for tests.
