@@ -360,6 +360,7 @@ func InvalidateRoot(root string) {
 	if strings.TrimSpace(root) == "" {
 		return
 	}
+	disturbedUnder(root)
 	// A linked save folder's files are cached under the folder it points at,
 	// where they were read (RealRoot).
 	if real := RealRoot(root); real != root {
