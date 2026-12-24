@@ -48,21 +48,24 @@ func pairForReports(t *testing.T, b *raceFixture) *reportFixture {
 	if err := aStore.UpsertPeer(store.Peer{ID: f.w.localPeerID(), Name: "Device B", Address: "relay", Status: "online"}); err != nil {
 		t.Fatal(err)
 	}
-	pin := func(on *store.Store, peerID string, of *store.Store) {
-		id, err := of.DeviceIdentity()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := on.SetPeerPublicKey(peerID, e2ee.EncodeKey(id.Public)); err != nil {
-			t.Fatal(err)
-		}
-		if err := on.MarkPeerAuthVerified(peerID, time.Now().UnixMilli()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	pin(aStore, f.w.localPeerID(), f.s)
-	pin(f.s, f.peer.ID, aStore)
+	pinKey(t, aStore, f.w.localPeerID(), f.s)
+	pinKey(t, f.s, f.peer.ID, aStore)
 	return f
+}
+
+// pinKey has one device know another by its key, as pairing leaves it.
+func pinKey(t *testing.T, on *store.Store, peerID string, of *store.Store) {
+	t.Helper()
+	id, err := of.DeviceIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := on.SetPeerPublicKey(peerID, e2ee.EncodeKey(id.Public)); err != nil {
+		t.Fatal(err)
+	}
+	if err := on.MarkPeerAuthVerified(peerID, time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // report is one of A's, as A sends it.

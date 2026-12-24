@@ -251,10 +251,12 @@ type Engine struct {
 	// them syncing. See IgnoreText.
 	DeviceSettingsFor func(store.Game) []string
 
-	// linkMu guards links, the measured connection to each peer
+	// linkMu guards links, the measured connection to each peer, and
+	// pullWaits, syncs waiting for a close peer to finish taking a save
 	// (linkspeed.go).
-	linkMu sync.Mutex
-	links  map[string]store.PeerLink
+	linkMu    sync.Mutex
+	links     map[string]store.PeerLink
+	pullWaits map[string]chan struct{}
 	// prober is the transport New was given, when it can test a link. Set once:
 	// the speed test runs in the background and reads it without a lock.
 	prober SpeedProber
@@ -501,11 +503,21 @@ func (e *Engine) SyncGame(ctx context.Context, gameID string, onlinePeers []Peer
 	results := map[string]Result{}
 	busy := false
 	taken, passOn := e.takingsOf(gameID), false
+	// Fastest connections first (linkspeed.go): a device that is behind takes
+	// the newer save from the closest device holding it, and a newer save
+	// here reaches the close devices before the slow ones.
+	onlinePeers = e.OrderBySpeed(onlinePeers)
 	for i, peer := range onlinePeers {
 		// Hard per-peer cap: a wedged transport must never hold
 		// activeSyncs forever (which would silently block every future
 		// sync of this game until an app restart).
 		peerCtx, cancel := context.WithTimeout(ctx, perPeerSyncTimeout)
+		waits := e.waitsForClose(onlinePeers, i)
+		var finished <-chan struct{}
+		stop := func() {}
+		if waits {
+			finished, stop = e.expectPull(gameID, peer.ID)
+		}
 		res, err := e.SyncWithPeer(peerCtx, gameID, peer)
 		cancel()
 		e.forgetIfSwitched(gameID)
@@ -517,6 +529,22 @@ func (e *Engine) SyncGame(ctx context.Context, gameID string, onlinePeers []Peer
 			// only other one that has it.
 			taken, passOn = now, i > 0
 		}
+		// A close device asked to take this save is given the time to, before
+		// a much slower one is asked: it gets it at full speed, and the slow
+		// one can then take it from whichever device is nearest to it.
+		if err == nil && res.Status == "triggered_peer_pull" && waits {
+			var size int64
+			if game, gerr := e.Store.GetGame(gameID); gerr == nil {
+				if m, merr := e.ReadManifest(ctx, gameID, game.SavePath); merr == nil {
+					for _, f := range m.Files {
+						size += f.Size
+					}
+				}
+			}
+			e.Log("info", fmt.Sprintf("waiting for %s (close by) to take %s before the slower devices", peer.Name, gameID))
+			e.waitForPull(ctx, finished, gameID, peer, size)
+		}
+		stop()
 		if err == nil && res.Status == "peer_busy" {
 			// Nothing was compared, so nothing is stamped, and it is not a
 			// failure: the peer was writing this game for a sync of its own.

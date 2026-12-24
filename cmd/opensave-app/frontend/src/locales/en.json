@@ -1300,7 +1300,7 @@
   "snapshots.kind.automatic": "Automatic",
   "snapshots.kind.snapshot": "Snapshot",
   "settings.appearance.scaleDefault": "(default)",
-  "devices.linkSpeedTitle": "Measured {when}.",
+  "devices.linkSpeedTitle": "Measured {when}. Saves go to the fastest connections first, and a device that is behind takes the newer save from the fastest device that has it.",
   "shell.search": "Search games, snapshots and pages",
   "shell.sidebar.button": "Fold or open the sidebar ({key}+B hides it)",
   "shell.sidebar.full": "Full",

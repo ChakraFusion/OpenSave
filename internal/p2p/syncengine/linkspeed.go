@@ -4,22 +4,27 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"sort"
 	"time"
 
 	"github.com/opensave/opensave/internal/store"
 )
 
-// How close each device is.
+// Network-aware syncing.
 //
 // Devices are not equally close. Two on the same home network move a save at
 // tens of MB a second; one reached over a VPN relay or the internet relay may
-// manage a hundred KB.
+// manage a hundred KB. A save that goes to every device at once spends hours
+// crawling over the slow links while the device next door, which could have
+// had it in seconds and then handed it on, waits in the same queue.
 //
 // So each device keeps how fast it has found its connection to every other —
 // measured from the transfers it makes, and from a short speed test when it
-// has nothing recent — and shows it on the Devices page, with the kind of
-// address it is reached on: a home-network address, a VPN address
-// (Tailscale's range), or the internet relay.
+// has nothing recent — and works fastest first: a sync goes to the close
+// devices first, and a device that is behind takes the newer save from the
+// fastest device that holds it. Before anything is measured, the kind of
+// address stands in: a home-network address is taken for fast, a VPN address
+// (Tailscale's range) for slower, the internet relay for slowest.
 
 // LinkStat is what this device knows about its connection to a peer.
 type LinkStat struct {
@@ -42,6 +47,14 @@ const (
 	// probeRetry is how soon a speed test that failed is tried again.
 	probeRetry = 10 * time.Minute
 )
+
+// prior rates, by address kind, used until a link is measured.
+var priorRate = map[string]float64{
+	"lan":      40 << 20,
+	"vpn":      2 << 20,
+	"internet": 1 << 20,
+	"relay":    256 << 10,
+}
 
 var (
 	_, tailscaleNet, _ = net.ParseCIDR("100.64.0.0/10")
@@ -100,6 +113,16 @@ func (e *Engine) Link(peer Peer) LinkStat {
 	return LinkStat{BytesPerSec: l.BytesPerSec, MeasuredMs: l.MeasuredMs, Kind: linkKind(peer)}
 }
 
+// expectedRate is how fast a transfer with a peer is expected to go: what was
+// measured, or the address kind's guess.
+func (e *Engine) expectedRate(peer Peer) float64 {
+	l := e.Link(peer)
+	if l.BytesPerSec > 0 {
+		return l.BytesPerSec
+	}
+	return priorRate[l.Kind]
+}
+
 // noteLinkRate records a transfer with a peer: bytes in d.
 func (e *Engine) noteLinkRate(peer Peer, bytes int64, d time.Duration) {
 	e.recordLinkRate(peer, bytes, d, minMeasureTime)
@@ -129,6 +152,18 @@ func (e *Engine) recordLinkRate(peer Peer, bytes int64, d, minTime time.Duration
 	if e.Store != nil {
 		_ = e.Store.SavePeerLink(l)
 	}
+}
+
+// OrderBySpeed sorts peers fastest first, keeping the given order among
+// equals.
+func (e *Engine) OrderBySpeed(peers []Peer) []Peer {
+	out := append([]Peer(nil), peers...)
+	rates := make(map[string]float64, len(out))
+	for _, p := range out {
+		rates[p.ID] = e.expectedRate(p)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return rates[out[i].ID] > rates[out[j].ID] })
+	return out
 }
 
 // SpeedProber is implemented by transports that can test a link: fetch n
@@ -188,4 +223,81 @@ func (e *Engine) ProbeLinkIfDue(ctx context.Context, peer Peer) bool {
 	e.recordLinkRate(peer, n, d, time.Millisecond)
 	e.Log("info", fmt.Sprintf("connection to %s: %s/s (%s)", peer.Name, humanBytes(int64(e.Link(peer).BytesPerSec)), linkKind(peer)))
 	return true
+}
+
+// Waiting for close devices before slow ones.
+
+// fastLink is the rate from which a device counts as close, and slowerBy how
+// much slower the next device must be for this one to be waited for first.
+const (
+	fastLink   = 4 << 20
+	slowerBy   = 4.0
+	maxWaitFor = 20 * time.Minute
+)
+
+// NotePeerPulled is told that a peer finished (or gave up) pulling a game from
+// this device, and lets a sync waiting for it go on.
+func (e *Engine) NotePeerPulled(gameID, peerID string) {
+	e.linkMu.Lock()
+	ch := e.pullWaits[gameID+"|"+peerID]
+	delete(e.pullWaits, gameID+"|"+peerID)
+	e.linkMu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
+}
+
+// expectPull starts listening for a peer's report that it finished pulling a
+// game. Before the peer is asked to: a small save is over, and reported,
+// before the asking has returned. stop ends the listening.
+func (e *Engine) expectPull(gameID, peerID string) (finished <-chan struct{}, stop func()) {
+	ch := make(chan struct{})
+	key := gameID + "|" + peerID
+	e.linkMu.Lock()
+	defer e.linkMu.Unlock()
+	if e.pullWaits == nil {
+		e.pullWaits = map[string]chan struct{}{}
+	}
+	e.pullWaits[key] = ch
+	return ch, func() {
+		e.linkMu.Lock()
+		defer e.linkMu.Unlock()
+		if e.pullWaits[key] == ch {
+			delete(e.pullWaits, key)
+		}
+	}
+}
+
+// waitForPull waits, after asking a close peer to take this device's save,
+// until it has (finished, from expectPull) — before the slow devices are asked, so the save reaches the
+// close one at full speed and the slow ones can then take it from whichever
+// device is closest to them. Bounded by how long the transfer should take,
+// and given up when the context ends.
+func (e *Engine) waitForPull(ctx context.Context, finished <-chan struct{}, gameID string, peer Peer, bytes int64) {
+	wait := 30*time.Second + time.Duration(3*float64(bytes)/e.expectedRate(peer)*float64(time.Second))
+	if wait > maxWaitFor {
+		wait = maxWaitFor
+	}
+	select {
+	case <-finished:
+	case <-time.After(wait):
+		e.Log("info", fmt.Sprintf("%s has not finished taking %s yet; going on with the other devices", peer.Name, gameID))
+	case <-ctx.Done():
+	}
+}
+
+// waitsForClose reports whether, having asked peers[i] to take this device's
+// save, the sync should wait for it before going on: it is a close device,
+// and a much slower one is still to come.
+func (e *Engine) waitsForClose(peers []Peer, i int) bool {
+	r := e.expectedRate(peers[i])
+	if r < fastLink {
+		return false
+	}
+	for _, p := range peers[i+1:] {
+		if e.expectedRate(p)*slowerBy <= r {
+			return true
+		}
+	}
+	return false
 }

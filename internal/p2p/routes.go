@@ -1344,6 +1344,10 @@ func (e *Engine) handleSyncEvent(w http.ResponseWriter, r *http.Request) {
 		if e.Sync.Progress.OnSyncError != nil {
 			e.Sync.Progress.OnSyncError(gameID, ev)
 		}
+		// A sync here waiting for this peer to finish need not wait on.
+		if peer, ok := e.peerByAddress(clientIP(r)); ok {
+			e.Sync.NotePeerPulled(gameID, peer.ID)
+		}
 	}
 	jsonOK(w, map[string]any{"success": true})
 }
@@ -1553,6 +1557,8 @@ func SetServedProto(v int) int {
 // is not has the two saves compared, and the files it names are not recorded
 // (openSyncEvent).
 func (e *Engine) peerFinishedPulling(gameID string, peer syncengine.Peer, data map[string]any, proven bool) {
+	// A sync here waiting for this peer before slower ones goes on.
+	defer e.Sync.NotePeerPulled(gameID, peer.ID)
 	// Recorded first, and synchronously: the peer said exactly which files it
 	// wrote, so the lineage can be updated now rather than after a manifest
 	// round trip. That round trip is what left a window in which deleting a

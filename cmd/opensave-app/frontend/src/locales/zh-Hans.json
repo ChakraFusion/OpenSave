@@ -1137,7 +1137,7 @@
   "snapshots.kind.automatic": "自动",
   "snapshots.kind.snapshot": "快照",
   "settings.appearance.scaleDefault": "(默认)",
-  "devices.linkSpeedTitle": "{when} 测得。",
+  "devices.linkSpeedTitle": "{when} 测得。存档会优先通过最快的连接发送；落后的设备会从拥有较新存档的设备中最快的那台获取。",
   "shell.search": "搜索游戏、快照和页面",
   "shell.sidebar.button": "收起或展开侧边栏（{key}+B 隐藏）",
   "shell.sidebar.full": "完整",
