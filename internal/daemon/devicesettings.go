@@ -122,6 +122,13 @@ func (d *Daemon) deviceSettingsFor(game store.Game) []string {
 	return out
 }
 
+// forgetVerdicts drops a game's cached verdicts after they changed.
+func (d *Daemon) forgetVerdicts(gameID string) {
+	d.devMu.Lock()
+	delete(d.dev.verdicts, gameID)
+	d.devMu.Unlock()
+}
+
 // IgnoreText is the exclusion list a game is synced under (see
 // syncengine.Engine.IgnoreText).
 func (d *Daemon) IgnoreText(game store.Game) string {
