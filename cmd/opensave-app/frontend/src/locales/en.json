@@ -547,6 +547,11 @@
   "game.config.keepSyncing": "Keep syncing",
   "game.config.keptHere": "{file} is kept on this device now",
   "game.config.keptSyncing": "{file} keeps syncing",
+  "game.config.dbHint": "Linked, it gets cover art, launching, seeing it played, and the game database's settings files kept on each device.",
+  "game.config.dbLink": "Link",
+  "game.config.dbNotThis": "Not this one",
+  "game.config.dbLinked": "{game} is linked to {name}",
+  "game.config.dbNotLinked": "{game} is not linked to {name}",
   "game.config.deviceSettingsMore": "The files are {files}. Snapshots always include them.",
   "notifications.clearAll": "Clear all",
   "notifications.clearAllTitle": "Take these out of the bell. Activity still has them.",
@@ -1289,6 +1294,8 @@
     "other": "{game}: {n} files may be this device's settings"
   },
   "notifications.waiting.settingsDetail": "Keep them here, or keep them syncing",
+  "notifications.waiting.gamedb": "{game} may be {name} in the game database",
+  "notifications.waiting.gamedbDetail": "Link it for cover art and launching",
   "notifications.waiting.new": {
     "one": "1 new game found",
     "other": "{n} new games found"
@@ -1426,6 +1433,7 @@
     "other": "They were found damaged when read back. The save itself isn't affected."
   },
   "home.needs.line.settings": "They look like settings, not the save. They sync until you decide.",
+  "home.needs.line.gamedb": "Linked, it gets cover art, launching and its settings files.",
   "home.needs.line.new": {
     "one": "{names} has saves OpenSave isn't keeping yet. Nothing is tracked until you choose.",
     "other": "{names} have saves OpenSave isn't keeping yet. Nothing is tracked until you choose."

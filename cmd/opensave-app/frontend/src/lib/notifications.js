@@ -196,6 +196,20 @@ export function waitingOnYou({ games = {}, conflicts = {}, locationConflicts = [
       go: { view: 'game', params: { gameId: g.id, tab: 'settings' } }
     });
   }
+  for (const g of Object.values(games)) {
+    // A game tracked without an App ID that looks like one in the game
+    // database: linked only when confirmed, so asked here like the files.
+    const db = g.gameDBSuggestion;
+    if (!db) continue;
+    add('gamedb', `${g.id}:${db.appId}`, {
+      tone: 'info',
+      gameId: g.id,
+      title: t('notifications.waiting.gamedb', { game: g.name, name: db.name }),
+      detail: t('notifications.waiting.gamedbDetail'),
+      line: t('home.needs.line.gamedb'),
+      go: { view: 'game', params: { gameId: g.id, tab: 'settings' } }
+    });
+  }
   if (newGames.length) {
     const names = newGames.map((g) => g.name);
     add('new', names.join(','), {
@@ -368,7 +382,7 @@ export function saveCleared(cleared, storage = globalThis.localStorage) {
 }
 
 /** Whether an item without a time can be dismissed: news, not a problem. */
-export const canDismiss = (item) => /^(new|update|offer|settings):/.test(item?.id ?? '');
+export const canDismiss = (item) => /^(new|update|offer|settings|gamedb):/.test(item?.id ?? '');
 
 /** The items still to show: those not cleared. An item waiting on you has no
  *  time, so only "Clear all" of what happened passes it by. */

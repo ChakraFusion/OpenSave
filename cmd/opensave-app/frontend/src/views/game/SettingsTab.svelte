@@ -71,6 +71,22 @@
     return run(done, () => api.post(`/api/games/${game.id}/suggested-settings`, { path, keepHere }));
   }
 
+  // The game in the game database this one looks like, for a game tracked
+  // without an App ID: linked only when confirmed here, as the App ID brings
+  // its settings files with it, left out of syncing.
+  $: dbSuggestion = game.gameDBSuggestion ?? null;
+  function answerLink(accept) {
+    const s = dbSuggestion;
+    const done = $t(accept ? 'game.config.dbLinked' : 'game.config.dbNotLinked', { game: game.name, name: s.name });
+    return run(done, async () => {
+      await api.post(`/api/games/${game.id}/gamedb-link`, { accept });
+      if (!accept) return;
+      // The form holds the App ID as the tab opened; saving it would undo this.
+      cfg.appId = s.appId;
+      saved = JSON.stringify({ ...JSON.parse(saved), appId: s.appId });
+    });
+  }
+
   let locations = [];
 
   // What was last saved, to tell whether anything waits to be.
@@ -214,6 +230,16 @@
 </script>
 
 <div class="sections">
+  {#if dbSuggestion}
+    <SettingGroup>
+      <SettingRow label={$t('notifications.waiting.gamedb', { game: game.name, name: dbSuggestion.name })} hint={$t('game.config.dbHint')}>
+        <span class="answer">
+          <button class="btn small primary" disabled={$busy} on:click={() => answerLink(true)}>{$t('game.config.dbLink')}</button>
+          <button class="btn small ghost" disabled={$busy} on:click={() => answerLink(false)}>{$t('game.config.dbNotThis')}</button>
+        </span>
+      </SettingRow>
+    </SettingGroup>
+  {/if}
   <SettingGroup title={$t('game.settings.saveTitle')}>
     <SettingRow label={$t('game.config.saveFolder')} hint={$t('game.config.saveFolderHint')} control="c-savepath" long>
       <input id="c-savepath" placeholder={$t('game.config.saveFolderPlaceholder')} bind:value={cfg.savePath} spellcheck="false" />
@@ -322,6 +348,10 @@
 {/if}
 
 <style>
+  .answer {
+    display: inline-flex;
+    gap: 6px;
+  }
   .device-settings {
     margin: 6px 0 0;
     padding: 0;

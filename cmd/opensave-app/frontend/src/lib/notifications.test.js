@@ -123,6 +123,17 @@ describe('notifications', () => {
     expect(ark()).toEqual([]);
   });
 
+  it('asks about a game database link where it is answered, and again for another match', () => {
+    const duck = (appId) => waitingOnYou({ games: { duck: { id: 'duck', name: 'Duck', branches: {}, gameDBSuggestion: { appId, name: 'Duck Game' } } } }, say)[0];
+    expect(duck('312530')).toMatchObject({
+      id: 'gamedb:duck:312530',
+      tone: 'info',
+      title: 'Duck may be Duck Game in the game database',
+      go: { view: 'game', params: { gameId: 'duck', tab: 'settings' } }
+    });
+    expect(duck('1').id).not.toBe(duck('312530').id);
+  });
+
   it('counts no update: nothing waits on one', () => {
     expect(updateNews({ latest: '2.5.0', current: '2.4.0' }, say)).toMatchObject({ id: 'update:2.5.0', title: 'OpenSave 2.5.0 is available', detail: "You're on 2.4.0" });
     expect(updateNews(null, say)).toBeNull();
@@ -316,7 +327,7 @@ describe('clearing the bell', () => {
   };
 
   it('dismisses news but never a problem', () => {
-    for (const id of ['new:Hades', 'update:2.5.0', 'offer:hades:snap_1', 'settings:hades:/a.ini']) expect(canDismiss({ id }), id).toBe(true);
+    for (const id of ['new:Hades', 'update:2.5.0', 'offer:hades:snap_1', 'settings:hades:/a.ini', 'gamedb:duck:312530']) expect(canDismiss({ id }), id).toBe(true);
     for (const id of ['conflict:hades', 'location:hades:config', 'emptied:hades', 'missing:hades', 'damaged:hades', 'pair:node_1', 'relocate:hades:E:/Games/x'])
       expect(canDismiss({ id }), id).toBe(false);
   });
