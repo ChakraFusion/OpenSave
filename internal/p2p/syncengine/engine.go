@@ -134,6 +134,11 @@ type Engine struct {
 	topologyMutations map[string]bool
 	// writtenAt is when a sync last stopped writing each game (BeingWritten).
 	writtenAt map[string]time.Time
+	// heldMu guards heldBy: which snapshot was found to hold a game's save,
+	// and the content hash that save had (heldBySnapshot).
+	heldMu sync.Mutex
+	heldBy map[string]heldSave
+
 	// servedMu guards served: the save states this device recently handed
 	// each peer, per game (served.go).
 	servedMu sync.Mutex
@@ -858,6 +863,23 @@ func (e *Engine) SyncWithPeer(ctx context.Context, gameID string, peer Peer) (Re
 		// are read through the gate — so the branch hold goes first.
 		releaseAligned()
 		e.syncExtraRoots(ctx, gameID, game, peer, remoteData)
+		// Share the peer's latest history entry here too. A pull does this;
+		// a sync that found both sides already identical used to skip it,
+		// so a game whose saves were identical everywhere from the start
+		// (Steam Cloud, a copied folder) showed a snapshot on the device
+		// that tracked it and none on any other. The local files ARE the
+		// peer's at this point, so the mirror describes the same content.
+		// Once per peer snapshot: recordMirrorSnapshot skips an id it has.
+		// And only where this device keeps no snapshot of this save yet
+		// (keepsSaveAt): nothing came from the peer in this pass.
+		//
+		// Last, after the other locations have synced: it zips every location,
+		// and taking that time before them delayed their sync for nothing.
+		if remoteData.LatestSnapshot != nil && len(localManifest.Files) > 0 &&
+			!e.keepsSaveAt(gameID, game, remoteData.LatestSnapshot.ID, e.contentHashOf(gameID, localManifest, game.SavePath)) {
+			e.recordMirrorSnapshot(gameID, game, peer, *remoteData.LatestSnapshot,
+				fmt.Sprintf("Synced from peer: %s (%s)", peer.Name, remoteData.LatestSnapshot.Comment))
+		}
 		return Result{Status: "in_sync", Direction: "none"}, nil
 	}
 	// A save folder that takes no files (unwritable.go): the pull would be
@@ -2146,6 +2168,29 @@ func fetchWithRetry(ctx context.Context, t Transport, peer Peer, ref FileRef,
 		}
 	}
 	return nil, lastErr
+}
+
+// keepsSaveAt reports whether this device already has a snapshot of its
+// save as it stands: the content recorded with its last snapshot (the
+// watcher's baseline) is the content now. A sync that found both sides
+// identical then has nothing to add to the history. Mirroring the peer's
+// latest snapshot anyway made a second copy of a save already kept, named
+// as synced from a peer that sent nothing — whenever the peer's latest
+// snapshot happened to be newer, even its first one of an empty folder
+// (TestLauncherFile_SteamRewritingRemotecacheIsNoSaveChange, which then
+// failed or passed by which device had tracked the game a few milliseconds
+// later).
+func (e *Engine) keepsSaveAt(gameID string, game store.Game, remoteSnap, hash string) bool {
+	if g, err := e.Store.GetGame(gameID); err == nil {
+		game = g
+	}
+	if game.LastManifestHash != "" && game.LastManifestHash == hash {
+		return true
+	}
+	if _, err := e.Store.GetSnapshot(remoteSnap); err == nil {
+		return true // recorded under the peer's id before: there is nothing to add
+	}
+	return e.heldBySnapshot(gameID, game.ActiveBranch, hash)
 }
 
 // recordMirrorSnapshot zips the (just-updated) local save under the peer's

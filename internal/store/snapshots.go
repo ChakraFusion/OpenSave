@@ -70,6 +70,24 @@ func (s *Store) ListSnapshots(gameID, branchName string) ([]Snapshot, error) {
 	return snaps, nil
 }
 
+// LastTakenSnapshot is the snapshot of a branch recorded last on this device.
+// Not always the newest: one recorded under another device's id carries that
+// device's time, which can be months back, and holds the save as it was here
+// when it was recorded.
+func (s *Store) LastTakenSnapshot(gameID, branchName string) (Snapshot, error) {
+	var snap Snapshot
+	err := s.db.Get(&snap,
+		`SELECT * FROM snapshots WHERE game_id = ? AND branch_name = ? ORDER BY rowid DESC LIMIT 1`,
+		gameID, branchName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Snapshot{}, ErrNotFound
+	}
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("last snapshot taken of %s/%s: %w", gameID, branchName, err)
+	}
+	return snap, nil
+}
+
 // DeleteSnapshot removes a snapshot's metadata row. Callers must remove the
 // underlying zip_path file themselves (see the same convention as
 // DeleteGame).

@@ -605,7 +605,10 @@ func (m *Manager) PruneOlderThan(days int) (removed int, freed int64, touched []
 }
 
 // olderThan is the age rule's choice, deleting nothing: every automatic,
-// unpinned snapshot past the age that is not the newest on its branch.
+// unpinned snapshot past the age that is neither the newest on its branch nor
+// the one taken last. That one can carry another device's older time
+// (store.LastTakenSnapshot): deleted for it, it was made again at the next
+// sync, a full archive of the save each time.
 func (m *Manager) olderThan(days int) []store.Snapshot {
 	if days <= 0 {
 		return nil
@@ -626,8 +629,12 @@ func (m *Manager) olderThan(days int) []store.Snapshot {
 			if err != nil || len(snaps) < 2 {
 				continue
 			}
+			last, err := m.Store.LastTakenSnapshot(game.ID, branch)
+			if err != nil {
+				continue
+			}
 			for _, snap := range snaps[1:] { // [0] is the newest: always kept
-				if snap.IsSystemAuto && !snap.Pinned && snap.Timestamp < cutoff {
+				if snap.IsSystemAuto && !snap.Pinned && snap.Timestamp < cutoff && snap.ID != last.ID {
 					out = append(out, snap)
 				}
 			}

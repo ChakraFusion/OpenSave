@@ -2,7 +2,10 @@ package snapshot
 
 import (
 	"archive/zip"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 
 	"github.com/opensave/opensave/internal/delta"
@@ -145,4 +148,111 @@ func (m *Manager) ArchiveSaveTo(gameID, branch, zipPath string) (skipped []strin
 	reuse := m.openReuseSource(gameID, branch)
 	defer reuse.Close()
 	return zipRootsCapturing(game.SavePath, extra, zipPath, reuse)
+}
+
+// HoldsCurrentSave reports whether a snapshot of the branch — its newest, or
+// the one taken last — holds exactly the save as it is on disk now, every
+// location, and which one does. By what the snapshots recorded of their files
+// against the files themselves, whose hashes come from the hash cache; what
+// cannot be read, or was not recorded, is not held.
+func (m *Manager) HoldsCurrentSave(gameID, branch string) (snapshotID string, ok bool) {
+	var candidates []store.Snapshot
+	if s, err := m.LatestSnapshot(gameID, branch); err == nil {
+		candidates = append(candidates, s)
+	}
+	if s, err := m.Store.LastTakenSnapshot(gameID, branch); err == nil && (len(candidates) == 0 || s.ID != candidates[0].ID) {
+		candidates = append(candidates, s)
+	}
+	var now map[store.CapturedFile]bool
+	for _, s := range candidates {
+		if s.Problem != "" || !ArchiveExists(s.ZipPath) {
+			continue
+		}
+		recorded, err := m.Store.SnapshotFiles(s.ID)
+		if err != nil || len(recorded) == 0 {
+			continue
+		}
+		if now == nil {
+			if now, err = m.currentFiles(gameID); err != nil {
+				return "", false
+			}
+		}
+		if len(recorded) != len(now) {
+			continue
+		}
+		same := true
+		for _, f := range recorded {
+			if !now[f] {
+				same = false
+				break
+			}
+		}
+		if same {
+			return s.ID, true
+		}
+	}
+	return "", false
+}
+
+// currentFiles is what a snapshot taken now would record (archiveInto), read
+// and hashed but not archived. Anything it could not read is an error.
+func (m *Manager) currentFiles(gameID string) (map[store.CapturedFile]bool, error) {
+	game, err := m.Store.GetGame(gameID)
+	if err != nil {
+		return nil, err
+	}
+	roots, err := m.Store.GameRootPaths(gameID)
+	if err != nil {
+		return nil, err
+	}
+	files := map[store.CapturedFile]bool{}
+	add := func(root, folder string) error {
+		info, err := os.Stat(folder)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			entry, err := delta.FileEntryForInfo(folder, info)
+			if err != nil {
+				return err
+			}
+			files[store.CapturedFile{Root: root, Path: filepath.Base(folder), Hash: entry.Hash}] = true
+			return nil
+		}
+		folder = delta.RealRoot(folder)
+		return filepath.WalkDir(folder, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() || strings.HasSuffix(path, delta.TmpSuffix) {
+				return nil
+			}
+			rel, err := filepath.Rel(folder, path)
+			if err != nil {
+				return err
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			entry, err := delta.FileEntryForInfo(path, info)
+			if err != nil {
+				return err
+			}
+			files[store.CapturedFile{Root: root, Path: filepath.ToSlash(rel), Hash: entry.Hash}] = true
+			return nil
+		})
+	}
+	if err := add("", game.SavePath); err != nil {
+		return nil, err
+	}
+	for name, folder := range roots {
+		if strings.TrimSpace(folder) == "" {
+			continue
+		}
+		if err := add(name, folder); err != nil {
+			return nil, err
+		}
+	}
+	return files, nil
 }

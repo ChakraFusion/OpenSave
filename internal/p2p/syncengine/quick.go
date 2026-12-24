@@ -2,6 +2,7 @@ package syncengine
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/opensave/opensave/internal/store"
 )
@@ -65,5 +66,9 @@ func (e *Engine) quickInSync(ctx context.Context, gameID string, game store.Game
 		"peerName":     e.deviceName(),
 		"manifestHash": agreed,
 	})
+	if resp.LatestSnapshot != nil && len(local.Files) > 0 && !e.keepsSaveAt(gameID, game, resp.LatestSnapshot.ID, agreed) {
+		e.recordMirrorSnapshot(gameID, game, peer, *resp.LatestSnapshot,
+			fmt.Sprintf("Synced from peer: %s (%s)", peer.Name, resp.LatestSnapshot.Comment))
+	}
 	return Result{Status: "in_sync", Direction: "none"}, true, nil
 }
