@@ -182,6 +182,20 @@ export function waitingOnYou({ games = {}, conflicts = {}, locationConflicts = [
       go: page(g.id)
     });
   }
+  for (const g of Object.values(games)) {
+    // Files that look like this device's settings: they sync until answered,
+    // so nothing is wrong meanwhile, but the answer is asked where it is seen.
+    const files = (g.suggestedSettings ?? []).map((s) => s.pattern);
+    if (!files.length) continue;
+    add('settings', `${g.id}:${files.join(',')}`, {
+      tone: 'info',
+      gameId: g.id,
+      title: t('notifications.waiting.settings', { n: files.length, game: g.name }),
+      detail: t('notifications.waiting.settingsDetail'),
+      line: t('home.needs.line.settings'),
+      go: { view: 'game', params: { gameId: g.id, tab: 'settings' } }
+    });
+  }
   if (newGames.length) {
     const names = newGames.map((g) => g.name);
     add('new', names.join(','), {
@@ -354,7 +368,7 @@ export function saveCleared(cleared, storage = globalThis.localStorage) {
 }
 
 /** Whether an item without a time can be dismissed: news, not a problem. */
-export const canDismiss = (item) => /^(new|update|offer):/.test(item?.id ?? '');
+export const canDismiss = (item) => /^(new|update|offer|settings):/.test(item?.id ?? '');
 
 /** The items still to show: those not cleared. An item waiting on you has no
  *  time, so only "Clear all" of what happened passes it by. */

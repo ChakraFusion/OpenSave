@@ -1284,6 +1284,11 @@
     "other": "{game}: {n} snapshots can't be restored"
   },
   "notifications.waiting.damagedDetail": "Found damaged when read back",
+  "notifications.waiting.settings": {
+    "one": "{game}: 1 file may be this device's settings",
+    "other": "{game}: {n} files may be this device's settings"
+  },
+  "notifications.waiting.settingsDetail": "Keep them here, or keep them syncing",
   "notifications.waiting.new": {
     "one": "1 new game found",
     "other": "{n} new games found"
@@ -1420,6 +1425,7 @@
     "one": "It was found damaged when read back. The save itself isn't affected.",
     "other": "They were found damaged when read back. The save itself isn't affected."
   },
+  "home.needs.line.settings": "They look like settings, not the save. They sync until you decide.",
   "home.needs.line.new": {
     "one": "{names} has saves OpenSave isn't keeping yet. Nothing is tracked until you choose.",
     "other": "{names} have saves OpenSave isn't keeping yet. Nothing is tracked until you choose."

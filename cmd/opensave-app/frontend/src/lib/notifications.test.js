@@ -109,6 +109,20 @@ describe('notifications', () => {
     expect(said({ ...offer, diverged: true })).toMatchObject({ tone: 'warn', line: say('cloudOffer.diverged', { device: 'Laptop' }) });
   });
 
+  it('asks about files that may be settings once per game, and again when another is found', () => {
+    const ark = (...files) => waitingOnYou({ games: { ark: { id: 'ark', name: 'ARK', branches: {}, suggestedSettings: files.map((pattern) => ({ pattern })) } } }, say);
+    const two = ark('/GameUserSettings.ini', '/Engine.ini');
+    expect(two).toHaveLength(1);
+    expect(two[0]).toMatchObject({
+      kind: 'settings',
+      tone: 'info',
+      title: "ARK: 2 files may be this device's settings",
+      go: { view: 'game', params: { gameId: 'ark', tab: 'settings' } }
+    });
+    expect(ark('/Engine.ini')[0].id).not.toBe(two[0].id);
+    expect(ark()).toEqual([]);
+  });
+
   it('counts no update: nothing waits on one', () => {
     expect(updateNews({ latest: '2.5.0', current: '2.4.0' }, say)).toMatchObject({ id: 'update:2.5.0', title: 'OpenSave 2.5.0 is available', detail: "You're on 2.4.0" });
     expect(updateNews(null, say)).toBeNull();
@@ -302,7 +316,7 @@ describe('clearing the bell', () => {
   };
 
   it('dismisses news but never a problem', () => {
-    for (const id of ['new:Hades', 'update:2.5.0', 'offer:hades:snap_1']) expect(canDismiss({ id }), id).toBe(true);
+    for (const id of ['new:Hades', 'update:2.5.0', 'offer:hades:snap_1', 'settings:hades:/a.ini']) expect(canDismiss({ id }), id).toBe(true);
     for (const id of ['conflict:hades', 'location:hades:config', 'emptied:hades', 'missing:hades', 'damaged:hades', 'pair:node_1', 'relocate:hades:E:/Games/x'])
       expect(canDismiss({ id }), id).toBe(false);
   });
