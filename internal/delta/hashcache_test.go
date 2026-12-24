@@ -3,6 +3,7 @@ package delta
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -164,14 +165,14 @@ func TestHashCache_ExpiredEntryIsReRead(t *testing.T) {
 	first := hashOf(t, dir, "save.dat")
 
 	// Age the stored entry past the limit without waiting an hour.
-	key := cacheKeyFor(path)
+	key := splitKey(cacheKeyFor(path))
 	hashCache.Lock()
 	e, ok := hashCache.entries[key]
 	if !ok {
 		hashCache.Unlock()
 		t.Fatal("expected the file to be cached after the first build")
 	}
-	e.storedAt = time.Now().Add(-cacheMaxAge - time.Minute)
+	e.storedAt = momentOf(time.Now().Add(-cacheMaxAge - time.Minute))
 	hashCache.entries[key] = e
 	hashCache.Unlock()
 
@@ -196,7 +197,7 @@ func TestHashCache_FailedReadDropsTheEntry(t *testing.T) {
 		t.Fatal("expected an error hashing a file that does not exist")
 	}
 	// The real file's entry must survive; only the failed one is dropped.
-	if _, ok := lookup(cacheKeyFor(path)); !ok {
+	if _, ok := lookup(splitKey(cacheKeyFor(path))); !ok {
 		t.Error("hashing a missing file evicted an unrelated entry")
 	}
 }
@@ -242,11 +243,11 @@ func TestHashCache_StaysWithinItsBudget(t *testing.T) {
 	big := cacheEntry{
 		stamp:    cacheStamp{size: 1, mtimeNs: 1},
 		cost:     cacheMaxBytes / 8,
-		storedAt: time.Now(),
+		storedAt: momentOf(time.Now()),
 	}
 	for i := range make([]struct{}, 40) {
-		big.usedAt = time.Now().Add(time.Duration(i) * time.Millisecond)
-		store(filepath.Join("root", string(rune('a'+i))), big)
+		big.usedAt = momentOf(time.Now().Add(time.Duration(i) * time.Millisecond))
+		store(splitKey(filepath.Join("root", string(rune('a'+i)))), big)
 	}
 	n, bytes := hashCacheStats()
 	if bytes > cacheMaxBytes {
@@ -257,7 +258,7 @@ func TestHashCache_StaysWithinItsBudget(t *testing.T) {
 	}
 }
 
-func lookup(key string) (cacheEntry, bool) {
+func lookup(key cacheKey) (cacheEntry, bool) {
 	hashCache.Lock()
 	defer hashCache.Unlock()
 	e, ok := hashCache.entries[key]
@@ -307,10 +308,10 @@ func TestHashCacheBudget_ShrinkingEvictsNow(t *testing.T) {
 	SetHashCacheBudgetForGames(100000) // a large ceiling to fill against
 	t.Cleanup(func() { SetHashCacheBudgetForGames(0); ClearHashCache() })
 
-	big := cacheEntry{stamp: cacheStamp{size: 1, mtimeNs: 1}, cost: 8 << 20, storedAt: time.Now()}
+	big := cacheEntry{stamp: cacheStamp{size: 1, mtimeNs: 1}, cost: 8 << 20, storedAt: momentOf(time.Now())}
 	for i := range make([]struct{}, 30) {
-		big.usedAt = time.Now().Add(time.Duration(i) * time.Millisecond)
-		store(filepath.Join("root", string(rune('a'+i))), big)
+		big.usedAt = momentOf(time.Now().Add(time.Duration(i) * time.Millisecond))
+		store(splitKey(filepath.Join("root", string(rune('a'+i)))), big)
 	}
 	if _, bytes := hashCacheStats(); bytes == 0 {
 		t.Fatal("setup: nothing was cached")
@@ -413,5 +414,39 @@ func TestHashCache_AHotFileIsNotCached(t *testing.T) {
 	if entries, _ := hashCacheStats(); entries != 0 {
 		t.Errorf("a file written this instant was cached (%d entries); a second write in the "+
 			"same tick would now be served its hash", entries)
+	}
+}
+
+// An entry is kept packed and given back exactly as HashFile made it, whatever
+// the size of the file.
+func TestCacheEntry_GivesBackWhatWasHashed(t *testing.T) {
+	for name, size := range map[string]int64{
+		"empty": 0, "one byte": 1, "one block": defaultBlockSize, "two blocks": defaultBlockSize + 1,
+		"medium": mediumFileThreshold + 1,
+	} {
+		path := filepath.Join(t.TempDir(), "f")
+		if err := os.WriteFile(path, make([]byte, size), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		want, err := HashFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := newCacheEntry(cacheStamp{size: size, mtimeNs: info.ModTime().UnixNano()}, want, time.Now(), time.Now())
+		if got := e.file(); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %+v, want %+v", name, got, want)
+		}
+		if packed := e.whole == nil; packed != (len(want.Blocks) == 1) {
+			t.Errorf("%s: packed = %v with %d block(s)", name, packed, len(want.Blocks))
+		}
+	}
+	// Not the size it was stamped with: kept as it was handed in.
+	odd := FileEntry{Size: 5, Hash: "not a hash", BlockSize: 1}
+	if got := newCacheEntry(cacheStamp{size: 7}, odd, time.Now(), time.Now()).file(); !reflect.DeepEqual(got, odd) {
+		t.Errorf("got %+v, want %+v", got, odd)
 	}
 }

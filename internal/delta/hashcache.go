@@ -1,6 +1,8 @@
 package delta
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -8,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unique"
 )
 
 // A cache of file hashes, so building a manifest does not re-read bytes that
@@ -44,16 +47,66 @@ type cacheStamp struct {
 	mtimeNs int64
 }
 
+// mtimeMs is the time as a FileEntry has it.
+func (st cacheStamp) mtimeMs() Milli { return Milli(time.Unix(0, st.mtimeNs).UnixMilli()) }
+
+// cacheEntry is a hashed file as it is kept: most of a large save is files of
+// one block, whose entry is their size, their time and one hash. As FileEntry
+// holds it — the hash in hex, a list of one block — that was 400 bytes a file,
+// 95 MB for a save of 238,000. file gives the FileEntry back.
 type cacheEntry struct {
 	stamp cacheStamp
-	entry FileEntry
+	// hash is all there is to add for a file of one block. Any other is in
+	// whole, as it was handed in.
+	hash  [sha256.Size]byte
+	whole *FileEntry
 	// cost is the approximate bytes this entry holds, used to bound the
 	// cache. Dominated by the block list.
 	cost int
 	// storedAt drives the periodic forced re-read. See cacheMaxAge.
-	storedAt time.Time
+	storedAt moment
 	// usedAt drives eviction when the cache is over budget.
-	usedAt time.Time
+	usedAt moment
+}
+
+// moment is a time.Time in a third of the room, to the nanosecond.
+type moment int64
+
+func momentOf(t time.Time) moment {
+	if t.IsZero() {
+		return 0
+	}
+	return moment(t.UnixNano())
+}
+
+func (m moment) time() time.Time { return time.Unix(0, int64(m)) }
+
+func newCacheEntry(stamp cacheStamp, f FileEntry, storedAt, usedAt time.Time) cacheEntry {
+	e := cacheEntry{stamp: stamp, cost: entryCost(f), storedAt: momentOf(storedAt), usedAt: momentOf(usedAt)}
+	oneBlock := len(f.Blocks) == 1 && f.Blocks[0] == Block{Hash: f.Hash, Length: int(f.Size)} &&
+		f.Size == stamp.size && f.MtimeMs == stamp.mtimeMs() && f.BlockSize == BlockSizeFor(f.Size) && len(f.Hash) == hex.EncodedLen(len(e.hash))
+	if oneBlock {
+		if _, err := hex.Decode(e.hash[:], []byte(f.Hash)); err == nil {
+			return e
+		}
+	}
+	e.whole = &f
+	return e
+}
+
+// file is the entry as HashFile gave it.
+func (e cacheEntry) file() FileEntry {
+	if e.whole != nil {
+		return *e.whole
+	}
+	hash := hex.EncodeToString(e.hash[:])
+	return FileEntry{
+		Size:      e.stamp.size,
+		Hash:      hash,
+		Blocks:    []Block{{Hash: hash, Length: int(e.stamp.size)}},
+		BlockSize: BlockSizeFor(e.stamp.size),
+		MtimeMs:   e.stamp.mtimeMs(),
+	}
 }
 
 // cacheMaxBytes bounds what the cache holds.
@@ -183,10 +236,10 @@ func (st cacheStamp) isHot() bool {
 
 var hashCache = struct {
 	sync.Mutex
-	entries map[string]cacheEntry
+	entries map[cacheKey]cacheEntry
 	bytes   int
 	recheck recheckBudget
-}{entries: map[string]cacheEntry{}}
+}{entries: map[cacheKey]cacheEntry{}}
 
 // cachedHashFile returns the hash of path, reusing a previous result when the
 // file's size and modification time are unchanged.
@@ -194,7 +247,7 @@ var hashCache = struct {
 // info is the FileInfo the caller's directory walk already produced, so a hit
 // costs no syscall at all beyond that walk.
 //
-// The returned FileEntry SHARES its Blocks slice with the cached copy, so
+// The returned FileEntry can share its Blocks slice with the cached copy, so
 // callers must treat it as read-only. Every caller does today — the block
 // lists are compared, never assigned into — and copying on each hit would
 // reintroduce the per-pass allocation this cache exists to remove. If you
@@ -219,17 +272,17 @@ func FileEntryForInfo(path string, info os.FileInfo) (FileEntry, error) {
 }
 
 func cachedHashFile(path string, info os.FileInfo) (FileEntry, error) {
-	key := cacheKeyFor(path)
+	key := splitKey(cacheKeyFor(path))
 	stamp := cacheStamp{size: info.Size(), mtimeNs: info.ModTime().UnixNano()}
 
 	hashCache.Lock()
 	hit, ok := hashCache.entries[key]
 	now := time.Now()
-	if ok && hit.stamp == stamp && (now.Sub(hit.storedAt) < cacheMaxAge || !recheckLocked(hit, now)) {
-		hit.usedAt = now
+	if ok && hit.stamp == stamp && (now.Sub(hit.storedAt.time()) < cacheMaxAge || !recheckLocked(hit, now)) {
+		hit.usedAt = momentOf(now)
 		hashCache.entries[key] = hit
 		hashCache.Unlock()
-		return hit.entry, nil
+		return hit.file(), nil
 	}
 	hashCache.Unlock()
 
@@ -263,13 +316,7 @@ func cachedHashFile(path string, info os.FileInfo) (FileEntry, error) {
 		return entry, nil
 	}
 
-	store(key, cacheEntry{
-		stamp:    stamp,
-		entry:    entry,
-		cost:     entryCost(entry),
-		storedAt: time.Now(),
-		usedAt:   time.Now(),
-	})
+	store(key, newCacheEntry(stamp, entry, time.Now(), time.Now()))
 	return entry, nil
 }
 
@@ -300,7 +347,23 @@ func cacheKeyFor(path string) string {
 	return clean
 }
 
-func store(key string, e cacheEntry) {
+// cacheKey is a path as cacheKeyFor spells it, in two parts: the files of a
+// folder share the one copy of its path. A quarter of a million whole paths
+// were 23 MB.
+type cacheKey struct {
+	folder unique.Handle[string] // up to and with its last separator
+	name   string
+}
+
+func splitKey(path string) cacheKey {
+	cut := strings.LastIndexByte(path, filepath.Separator) + 1
+	return cacheKey{unique.Make(path[:cut]), path[cut:]}
+}
+
+func (k cacheKey) String() string { return k.folder.Value() + k.name }
+
+func store(key cacheKey, e cacheEntry) {
+	key.name = strings.Clone(key.name) // not the whole path it is cut from
 	hashCache.Lock()
 	defer hashCache.Unlock()
 	if old, ok := hashCache.entries[key]; ok {
@@ -321,8 +384,8 @@ func store(key string, e cacheEntry) {
 // cache sitting exactly at the limit from evicting on every single insert.
 func evictLocked() {
 	type aged struct {
-		key string
-		at  time.Time
+		key cacheKey
+		at  moment
 	}
 	all := make([]aged, 0, len(hashCache.entries))
 	for k, v := range hashCache.entries {
@@ -331,7 +394,7 @@ func evictLocked() {
 	// sort.Slice, not an insertion sort: map iteration order is random, so
 	// insertion sort was quadratic in the entry count — ~10^10 comparisons for
 	// a quarter-million-file save, on every overflow.
-	sort.Slice(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
+	sort.Slice(all, func(i, j int) bool { return all[i].at < all[j].at })
 	target := cacheMaxBytes * 3 / 4
 	for _, a := range all {
 		if hashCache.bytes <= target {
@@ -342,7 +405,7 @@ func evictLocked() {
 	}
 }
 
-func invalidate(key string) {
+func invalidate(key cacheKey) {
 	hashCache.Lock()
 	defer hashCache.Unlock()
 	if old, ok := hashCache.entries[key]; ok {
@@ -378,10 +441,11 @@ func InvalidateRoot(root string) {
 
 func invalidatePrefix(root string) {
 	prefix := cacheKeyFor(root)
+	self, below := splitKey(prefix), prefix+string(filepath.Separator)
 	hashCache.Lock()
 	defer hashCache.Unlock()
 	for k, v := range hashCache.entries {
-		if k == prefix || strings.HasPrefix(k, prefix+string(filepath.Separator)) {
+		if k == self || strings.HasPrefix(k.folder.Value(), below) {
 			hashCache.bytes -= v.cost
 			delete(hashCache.entries, k)
 		}
@@ -393,7 +457,7 @@ func invalidatePrefix(root string) {
 func ClearHashCache() {
 	hashCache.Lock()
 	defer hashCache.Unlock()
-	hashCache.entries = map[string]cacheEntry{}
+	hashCache.entries = map[cacheKey]cacheEntry{}
 	hashCache.bytes = 0
 	hashCache.recheck = recheckBudget{}
 }

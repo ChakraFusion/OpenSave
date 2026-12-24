@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unique"
 )
 
 // InvalidateFiles forgets the cached hashes of the named files under root, and
@@ -35,7 +36,7 @@ func InvalidateFiles(root string, paths []string) {
 	// writes through the other.
 	real := filepath.Clean(RealRoot(root))
 
-	drop := make(map[string]struct{}, len(paths))
+	drop := make(map[cacheKey]struct{}, len(paths))
 	for _, p := range paths {
 		p = filepath.Clean(p)
 		rel, ok := relUnder(real, p)
@@ -50,25 +51,35 @@ func InvalidateFiles(root string, paths []string) {
 			InvalidateRoot(root)
 			return
 		}
-		drop[cacheKeyFor(filepath.Join(real, rel))] = struct{}{}
+		drop[splitKey(cacheKeyFor(filepath.Join(real, rel)))] = struct{}{}
 	}
 
 	top := len(cacheKeyFor(real))
 	hashCache.Lock()
 	defer hashCache.Unlock()
-	for k, v := range hashCache.entries {
-		// The entry itself, then each folder above it, up to the save folder.
-		for at := k; len(at) > top; {
-			if _, hit := drop[at]; hit {
-				hashCache.bytes -= v.cost
-				delete(hashCache.entries, k)
-				break
-			}
+	// Whether a folder, or one above it up to the save folder, was named: the
+	// same for every file in it.
+	named := map[unique.Handle[string]]bool{}
+	folderNamed := func(folder unique.Handle[string]) bool {
+		hit, known := named[folder]
+		if known {
+			return hit
+		}
+		for at := strings.TrimSuffix(folder.Value(), string(filepath.Separator)); len(at) > top && !hit; {
+			_, hit = drop[splitKey(at)]
 			cut := strings.LastIndexByte(at, filepath.Separator)
 			if cut < 0 {
 				break
 			}
 			at = at[:cut]
+		}
+		named[folder] = hit
+		return hit
+	}
+	for k, v := range hashCache.entries {
+		if _, hit := drop[k]; hit || folderNamed(k.folder) {
+			hashCache.bytes -= v.cost
+			delete(hashCache.entries, k)
 		}
 	}
 }
