@@ -1,16 +1,20 @@
 package p2p
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -799,7 +803,7 @@ func (e *Engine) handleManifest(w http.ResponseWriter, r *http.Request) {
 	if latest, err := e.Snapshots.LatestSnapshot(gameID, ""); err == nil {
 		resp.LatestSnapshot = &syncengine.SnapshotInfo{ID: latest.ID, Timestamp: latest.Timestamp, Comment: latest.Comment}
 	}
-	jsonOK(w, resp)
+	jsonOKCompressed(w, r, resp)
 }
 
 // holdForServing holds the game's save still for a manifest to be served from
@@ -1072,6 +1076,56 @@ func progressEventFromMap(data map[string]any) syncengine.ProgressEvent {
 	var ev syncengine.ProgressEvent
 	_ = json.Unmarshal(raw, &ev)
 	return ev
+}
+
+// jsonOKCompressed is jsonOK, gzipped when the asker accepts it.
+//
+// For manifests. A save of a few hundred thousand files makes a manifest of
+// tens of MB of JSON, which over a VPN did not arrive inside a peer's request
+// timeout — so the peer never learned what this device holds, every sync of
+// that game failed, and the two devices never converged. Manifest JSON (paths
+// and hex hashes) compresses several times over. Go's HTTP client asks for
+// gzip and unpacks it on its own unless told not to, so every version of
+// OpenSave reads these, including ones that predate this.
+func jsonOKCompressed(w http.ResponseWriter, r *http.Request, v any) {
+	if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		jsonOK(w, v)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Add("Vary", "Accept-Encoding")
+	_ = json.NewEncoder(compressLarge{w}).Encode(v)
+}
+
+// compressFrom is the least worth compressing. "Unchanged", which is most
+// answers between devices that agree, is a few hundred bytes, and a
+// compressor starts by allocating a megabyte.
+const compressFrom = 4 << 10
+
+// compressLarge sends one body, compressed if it is large. For json.Encoder,
+// which writes what it encoded in a single Write.
+type compressLarge struct{ w http.ResponseWriter }
+
+var compressors = sync.Pool{New: func() any {
+	zw, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed) // fails only for a level that is none
+	return zw
+}}
+
+func (c compressLarge) Write(body []byte) (int, error) {
+	if len(body) < compressFrom {
+		c.w.WriteHeader(http.StatusOK)
+		return c.w.Write(body)
+	}
+	c.w.Header().Set("Content-Encoding", "gzip")
+	c.w.WriteHeader(http.StatusOK)
+	zw := compressors.Get().(*gzip.Writer)
+	defer compressors.Put(zw)
+	zw.Reset(c.w)
+	n, err := zw.Write(body)
+	if err != nil {
+		return n, err
+	}
+	return n, zw.Close()
 }
 
 func jsonOK(w http.ResponseWriter, v any) {
