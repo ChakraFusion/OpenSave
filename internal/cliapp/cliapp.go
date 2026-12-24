@@ -74,6 +74,8 @@ func Run(args []string) int {
 		return cmdResolve(rest)
 	case "relocate":
 		return cmdRelocate(rest)
+	case "settings":
+		return cmdSettings(rest)
 	case "offers":
 		return cmdOffers(rest)
 	case "backup":
@@ -680,6 +682,9 @@ type statusReportGame struct {
 	// Every save file was deleted here and the game is held back until
 	// someone says whether that was meant (daemon.EmptiedSave).
 	Emptied *daemon.EmptiedSave `json:"emptied,omitempty"`
+	// Files that may be this device's settings, syncing until answered
+	// (`opensave settings`): relative to the save folder.
+	SuggestedSettings []string `json:"suggestedSettings,omitempty"`
 	// Play on this device: total time, and when it was last played (ISO
 	// 8601, empty when never). See `opensave sessions`.
 	PlaytimeMs   int64  `json:"playtimeMs"`
@@ -728,6 +733,7 @@ func cmdStatus(d *daemon.Daemon, args []string) int {
 				MaxManualSnapshots: g.MaxManualSnapshots,
 				SavePathMissing:    daemon.SaveFolderMissing(g.SavePath),
 				Emptied:            emptiedOrNil(d, g.ID),
+				SuggestedSettings:  suggestedSettingsOf(d, g),
 				Installed:          d.InstallState(g),
 			}
 			if st, err := d.Store.PlayStatsFor(g.ID); err == nil && st.Sessions > 0 {
@@ -787,6 +793,9 @@ func cmdStatus(d *daemon.Daemon, args []string) int {
 		}
 		if e, held := d.EmptiedSaveOf(g.ID); held && e.State == "held" {
 			fmt.Printf("      %s\n", warnText(fmt.Sprintf("every save file in %s was deleted here — not synced until you answer (opensave emptied %s delete|restore)", describeEmptied(e.Locations), g.ID)))
+		}
+		for _, file := range suggestedSettingsOf(d, g) {
+			fmt.Printf("      %s\n", faint(fmt.Sprintf("%s may be this device's settings — it syncs until you answer (opensave settings %s keep|sync %s)", file, g.ID, file)))
 		}
 		if d.InstallState(g) == daemon.InstallNotFound {
 			fmt.Printf("      %s\n", faint("not found on this device — Steam does not have it, and it is in no folder games are kept in"))
@@ -1151,6 +1160,16 @@ func emptiedOrNil(d *daemon.Daemon, gameID string) *daemon.EmptiedSave {
 		return &e
 	}
 	return nil
+}
+
+// suggestedSettingsOf is the files of a game that may be this device's
+// settings, waiting for an answer, relative to the save folder.
+func suggestedSettingsOf(d *daemon.Daemon, g store.Game) []string {
+	var out []string
+	for _, s := range d.SuggestedSettings(g) {
+		out = append(out, strings.TrimPrefix(s.Pattern, "/"))
+	}
+	return out
 }
 
 // runningDaemonRelocations is, per game, the folder the running daemon offers
