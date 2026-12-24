@@ -107,6 +107,31 @@ func (t *lanTransport) FetchBlocks(ctx context.Context, peer syncengine.Peer, re
 	return decodeBlocks(resp.Blocks)
 }
 
+// ProbeSpeed times fetching n bytes from the peer's speed test
+// (syncengine.SpeedProber). The clock starts once the answer begins to
+// arrive, so the figure is the link's rate rather than its round trip.
+func (t *lanTransport) ProbeSpeed(ctx context.Context, peer syncengine.Peer, n int) (int64, time.Duration, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, peerURL(peer, fmt.Sprintf("/speedtest?n=%d", n)), nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	t.sign(req, peer, nil)
+	resp, err := lanBulkClient.Do(req)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, 0, fmt.Errorf("peer returned %d", resp.StatusCode)
+	}
+	start := time.Now()
+	got, err := io.Copy(io.Discard, resp.Body)
+	if err != nil {
+		return got, time.Since(start), err
+	}
+	return got, time.Since(start), nil
+}
+
 // FetchFileBatch fetches the blocks of many files in one request. Only asked
 // of a peer that advertised syncengine.ProtoBatchFiles.
 func (t *lanTransport) FetchFileBatch(ctx context.Context, peer syncengine.Peer, gameID, root string, files []syncengine.FileBlocksRequest) ([]syncengine.FileBlocks, error) {

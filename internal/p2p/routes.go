@@ -3,6 +3,7 @@ package p2p
 import (
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,6 +53,7 @@ func (e *Engine) RegisterRoutes(r chi.Router) {
 		r.Post("/api/p2p/sync-event/{gameId}", e.handleSyncEvent)
 		r.Get("/api/p2p/app-binary", e.handleAppBinary)
 		r.Post("/api/p2p/look", e.handleLook)
+		r.Get("/api/p2p/speedtest", e.handleSpeedTest)
 
 		// What moves save data, or starts a sync: refused while paused.
 		r.Group(func(r chi.Router) {
@@ -63,6 +65,34 @@ func (e *Engine) RegisterRoutes(r chi.Router) {
 			r.Get("/api/sync/trigger/{gameId}", e.handleSyncTrigger)
 		})
 	})
+}
+
+// speedTestMax bounds one speed test, and speedTestData is what it sends:
+// random, so nothing along the way can compress it into a better figure.
+const speedTestMax = 8 << 20
+
+var speedTestData = func() []byte {
+	b := make([]byte, 1<<20)
+	_, _ = rand.Read(b)
+	return b
+}()
+
+// handleSpeedTest sends n bytes (at most speedTestMax) for a peer to time:
+// how it learns how close this device is (syncengine/linkspeed.go).
+func (e *Engine) handleSpeedTest(w http.ResponseWriter, r *http.Request) {
+	n, _ := strconv.Atoi(r.URL.Query().Get("n"))
+	if n <= 0 || n > speedTestMax {
+		n = speedTestMax
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.Itoa(n))
+	for n > 0 {
+		chunk := min(n, len(speedTestData))
+		if _, err := w.Write(speedTestData[:chunk]); err != nil {
+			return
+		}
+		n -= chunk
+	}
 }
 
 func clientIP(r *http.Request) string {

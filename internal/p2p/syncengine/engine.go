@@ -250,6 +250,14 @@ type Engine struct {
 	// settings (presets/devicesettings.go), set by the daemon; nil leaves
 	// them syncing. See IgnoreText.
 	DeviceSettingsFor func(store.Game) []string
+
+	// linkMu guards links, the measured connection to each peer
+	// (linkspeed.go).
+	linkMu sync.Mutex
+	links  map[string]store.PeerLink
+	// prober is the transport New was given, when it can test a link. Set once:
+	// the speed test runs in the background and reads it without a lock.
+	prober SpeedProber
 	// Playing reports whether a game is being played on this device
 	// (playing.go). Set by the daemon from its play sessions.
 	Playing func(gameID string) bool
@@ -261,6 +269,7 @@ type Engine struct {
 
 // New creates an Engine.
 func New(s *store.Store, snaps *snapshot.Manager, transport Transport) *Engine {
+	prober, _ := transport.(SpeedProber)
 	return &Engine{
 		Store:           s,
 		Snapshots:       snaps,
@@ -271,6 +280,7 @@ func New(s *store.Store, snaps *snapshot.Manager, transport Transport) *Engine {
 		busyFollowUps:   map[string]int{},
 		activeConflicts: map[string]*Conflict{},
 		rootConflicts:   map[string]*RootConflict{},
+		prober:          prober,
 	}
 }
 
@@ -2415,6 +2425,24 @@ func (e *Engine) pullFiles(ctx context.Context, peer Peer, gameID string, game s
 
 	tracker := newProgressTracker(totalBytes)
 	throttle := e.throttleFor(peer.Wan())
+	// What this transfer says about the connection (linkspeed.go): every
+	// measureWindow while it runs — a pull of a large save takes an hour over a
+	// slow link, and one measurement at its end left the link unmeasured all
+	// that time — and what is left when it ends, however it ends: a pull cut
+	// off half-way still moved what it moved.
+	const measureWindow = 30 * time.Second
+	var measureMu sync.Mutex
+	measuredAt, measuredBytes := time.Now(), int64(0)
+	measure := func(final bool) {
+		moved, _, _ := tracker.stats()
+		measureMu.Lock()
+		defer measureMu.Unlock()
+		if d := time.Since(measuredAt); final || d >= measureWindow {
+			e.noteLinkRate(peer, moved-measuredBytes, d)
+			measuredAt, measuredBytes = time.Now(), moved
+		}
+	}
+	defer measure(true)
 
 	// Progress reporter shared by the per-file loop and the block-group
 	// loop inside each file. Without in-file reporting, a single large
@@ -2431,6 +2459,7 @@ func (e *Engine) pullFiles(ctx context.Context, peer Peer, gameID string, game s
 		}
 		lastReport = time.Now()
 		reportMu.Unlock()
+		measure(false)
 
 		bytesPulled, speed, pct := tracker.stats()
 		ev := ProgressEvent{PeerName: peer.Name, BytesTransferred: bytesPulled, TotalBytes: totalBytes, SpeedBytesPerSec: speed, Percentage: pct}
