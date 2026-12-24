@@ -228,10 +228,24 @@ type gameWatch struct {
 	// registerFolders when an Add fails.
 	rewatch atomic.Bool
 
+	// stopped and busy: the event loop is taking no events, for good or while it
+	// looks at a burst, so the watch cannot say that nothing changed (whole).
+	stopped, busy atomic.Bool
+
 	// What the burst since the last snapshot check was made of: changes
 	// OpenSave applied itself (owntouch), anything else, or both. Read and
 	// written only by the event loop.
 	ownEvents, otherEvents bool
+	// touched is what the filesystem named in that burst, so only those files'
+	// hashes are dropped (delta.InvalidateFiles); touchedAll is set when it is
+	// not known what changed, and the whole save is read again. Event loop only.
+	touched    map[string]struct{}
+	touchedAll bool
+	// registered is the folders put under watch since the last rescan: what
+	// was written into them before that raised no event. Written by
+	// registerFolders, taken by the event loop.
+	registeredMu sync.Mutex
+	registered   []string
 	// foreignFolders: a folder queued for watching since the last rescan was
 	// not one OpenSave created, or the watch started on a busy folder. The
 	// rescan that follows registration counts as someone else's change only
@@ -523,6 +537,10 @@ func (e *Engine) WatchWithLocations(gameID, savePath string, extra map[string]st
 		gw.rescan <- struct{}{} // buffered and empty: cannot block
 	}
 	e.games[gameID] = gw
+	// Under the lock, so that a stop cannot come before it.
+	for _, root := range gw.roots() {
+		delta.WatchBegan(root, gw.whole)
+	}
 	e.mu.Unlock()
 	go e.run(ctx, gw)
 
@@ -618,6 +636,10 @@ var ErrSaveFolderMissing = errors.New("the save folder is not there")
 const watchStopTimeout = 5 * time.Second
 
 func (gw *gameWatch) stop() {
+	gw.stopped.Store(true)
+	for _, root := range gw.roots() {
+		delta.WatchEnded(root)
+	}
 	// Cancel BEFORE closing, so the guard in addRecursive sees the cancelled
 	// context and stops issuing new Adds. Closing is what actually wakes the
 	// loop — it closes the Events channel, which the select treats as "the
@@ -755,6 +777,7 @@ func (e *Engine) run(ctx context.Context, gw *gameWatch) {
 			if !ok {
 				return
 			}
+			gw.disturbed(event)
 			if !gw.eventRelevant(event) {
 				continue
 			}
@@ -764,6 +787,7 @@ func (e *Engine) run(ctx context.Context, gw *gameWatch) {
 			} else {
 				gw.otherEvents = true
 			}
+			folderWrite := false
 			// New subdirectory in directory mode: extend the watch — on
 			// registerFolders, never here. See registerFolders.
 			if !gw.isFile && event.Has(fsnotify.Create) {
@@ -780,15 +804,23 @@ func (e *Engine) run(ctx context.Context, gw *gameWatch) {
 			// immediate subfolders are checked (checkFolders).
 			if !gw.isFile && event.Has(fsnotify.Write) {
 				if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
+					folderWrite = true
 					if !own {
 						gw.foreignFolders = true
 					}
 					gw.queueCheck(event.Name)
 				}
 			}
+			// A Write to a folder says an entry inside it changed, and that
+			// entry has an event of its own. Taking the folder for changed
+			// would drop everything in it for one new file.
+			if !folderWrite {
+				gw.touch(event.Name)
+			}
 			resetDebounce()
 
 		case <-gw.rescan:
+			gw.disturbedAll()
 			// Folders just came under watch, or the watch started on a folder
 			// that was busy. Anything written into a folder before its watch
 			// existed raised no event of its own, so read the tree again once
@@ -800,12 +832,16 @@ func (e *Engine) run(ctx context.Context, gw *gameWatch) {
 				gw.ownEvents = true
 			}
 			gw.foreignFolders = false
+			// What was written into them before they were watched has no
+			// event to name it.
+			gw.touchRegistered()
 			resetDebounce()
 
 		case err, ok := <-gw.fsw.Errors:
 			if !ok {
 				return
 			}
+			gw.disturbedAll()
 			// Errors were being discarded entirely, which mattered most for
 			// the one that means "events were dropped": after an overflow we
 			// know something changed and not what, so ignoring it loses the
@@ -828,6 +864,7 @@ func (e *Engine) run(ctx context.Context, gw *gameWatch) {
 				// directory and allocates no second buffer for one it already
 				// has.
 				gw.rewatch.Store(true)
+				gw.touchedAll = true // not known which files
 				// The missed events could be anyone's — unless a sync is
 				// writing this game, which is what overflows the queue: a
 				// pull of a save of many files does, again and again, and
@@ -862,6 +899,7 @@ func (e *Engine) run(ctx context.Context, gw *gameWatch) {
 			// registerFolders asks for another read once the folders are in
 			// place, which covers anything written between the two.
 			if gw.rewatch.Swap(false) {
+				gw.touchedAll = true // something may have gone unseen
 				gw.queueFolder(gw.savePath)
 				for _, extra := range gw.extra {
 					gw.queueFolder(extra)
@@ -871,22 +909,27 @@ func (e *Engine) run(ctx context.Context, gw *gameWatch) {
 			// evidence than any stamp comparison — so drop their cached
 			// hashes and let handleChange read what is actually on disk.
 			//
-			// The whole root, not just the paths named in the events: a
-			// rename moves a subtree, and a delete-then-recreate can land on
-			// the same size and modification time.
+			// Only what the events named, and the whole save when they may not
+			// say everything (touchedAll). A rename names both ends, and a
+			// name that is a folder covers what is in it; a file deleted and
+			// made again on the same size and time is named too. The whole
+			// save was dropped here every time, so one file written by a game
+			// of a quarter of a million cost reading them all again, after
+			// every burst, for as long as it was played.
 			//
 			// Here rather than on each event, because one burst of writes
 			// fires many events and each invalidation scans the cache. Once
 			// per burst is the same guarantee for a fraction of the work, and
 			// it still lands before anything reads. Idle folders produce no
 			// events at all, so a quiet game keeps its cache.
-			delta.InvalidateRoot(gw.savePath)
-			for _, path := range gw.extra {
-				delta.InvalidateRoot(path)
-			}
+			gw.dropTouched()
 			ownOnly := gw.ownEvents && !gw.otherEvents
 			gw.ownEvents, gw.otherEvents = false, false
+			gw.busy.Store(true)
 			e.handleChangeFrom(ctx, gw, ownOnly)
+			// What happened meanwhile is still queued as events.
+			gw.disturbedAll()
+			gw.busy.Store(false)
 		}
 	}
 }
@@ -1093,6 +1136,7 @@ func (e *Engine) registerFolders(ctx context.Context, gw *gameWatch) {
 				e.log("warn", fmt.Sprintf(
 					"could not watch folder %q for %q (%v) — will retry", dir, gw.gameID, err))
 			} else {
+				gw.noteRegistered(dir)
 				added = true
 			}
 		case dir := <-gw.checks:
@@ -1171,6 +1215,7 @@ func (e *Engine) checkFolders(ctx context.Context, gw *gameWatch, dir string) bo
 			e.log("warn", fmt.Sprintf("could not watch folder %q for %q (%v) — will retry", sub, gw.gameID, err))
 			continue
 		}
+		gw.noteRegistered(sub)
 		added = true
 	}
 	return added
