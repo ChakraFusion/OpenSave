@@ -607,6 +607,7 @@ func (s *Server) gamePayload(g store.Game) map[string]any {
 	if peerBranches == nil {
 		peerBranches = map[string]store.PeerBranch{}
 	}
+	settings := s.Daemon.DeviceSettings(g)
 	// Play: when it was last played here and for how long in all, and
 	// whether it is being played now (see daemon/sessions.go).
 	play, _ := s.Daemon.Store.PlayStatsFor(g.ID)
@@ -638,7 +639,10 @@ func (s *Server) gamePayload(g store.Game) map[string]any {
 		"restoreIgnore": g.RestoreIgnore,
 		// The files the game database names as this game's settings, left
 		// out of syncing unless syncDeviceSettings (daemon/devicesettings.go).
-		"deviceSettings":     s.Daemon.DeviceSettings(g),
+		// deviceSettingsFrom says where each comes from, and lists those shown to
+		// be part of the save as well.
+		"deviceSettings":     daemon.DeviceSettingPatterns(settings),
+		"deviceSettingsFrom": settings,
 		"syncDeviceSettings": g.SyncDeviceSettings,
 		"branches":           branches,
 		"createdAt":          g.CreatedAt,

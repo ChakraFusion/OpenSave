@@ -49,7 +49,7 @@ func TestAdoptExclusionView_CarriesTheLastSnapshotHashOver(t *testing.T) {
 	delta.InvalidateRoot(changed.SavePath)
 
 	d.devMu.Lock()
-	d.dev = devSettingsCache{loaded: true, patterns: map[string][]string{}}
+	d.dev = devSettingsCache{loaded: true, patterns: map[string][]string{}, verdicts: map[string][]store.SettingsFile{}}
 	for _, g := range []store.Game{same, changed} {
 		d.dev.patterns[g.Name+"\x00"+g.AppID+"\x00"+g.SavePath] = []string{"/graphics.xml"}
 	}

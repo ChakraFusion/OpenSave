@@ -50,7 +50,18 @@
   };
   // The files the game database names as this game's settings rather than its
   // save (graphics, resolution): left out of syncing unless asked for.
-  $: deviceSettings = (game.deviceSettings ?? []).map((p) => p.replace(/^\//, ''));
+  $: deviceSettings = game.deviceSettingsFrom ?? [];
+  // Why a file was judged as it was, in the reader's language: the daemon
+  // sends a code with its counts. A reason stored before there were codes
+  // comes without one, and one this window has no words for is said as the
+  // daemon gave it.
+  $: why = (s) => {
+    const key = `game.config.why.${s.why?.code}`;
+    const said = s.why ? $t(key, { n: s.why.n ?? 0, of: s.why.of ?? 0 }) : key;
+    return said === key ? s.reason : said;
+  };
+  $: sourceOf = (s) =>
+    s.source === 'database' ? $t('game.config.sourceDatabase') : $t(s.source === 'detected' ? 'game.config.sourceDetected' : 'game.config.sourceSave', { reason: why(s) });
   let locations = [];
 
   // What was last saved, to tell whether anything waits to be.
@@ -223,9 +234,14 @@
       <SettingRow
         label={$t('game.config.syncDeviceSettings')}
         hint={$t('game.config.deviceSettingsHint')}
-        more={$t('game.config.deviceSettingsMore', { files: deviceSettings.join(', ') })}
+        more={$t('game.config.deviceSettingsMore', { files: deviceSettings.filter((s) => s.source !== 'save').map((s) => s.pattern.replace(/^\//, '')).join(', ') })}
       >
         <Switch checked={cfg.syncDeviceSettings} label={$t('game.config.syncDeviceSettings')} on:change={(e) => (cfg.syncDeviceSettings = e.detail)} />
+        <ul class="device-settings" slot="below">
+          {#each deviceSettings as s (s.source + s.pattern)}
+            <li><code>{s.pattern.replace(/^!?\//, '')}</code><span>{sourceOf(s)}</span></li>
+          {/each}
+        </ul>
       </SettingRow>
     {/if}
     <SyncIgnoreEditor
@@ -282,6 +298,24 @@
 {/if}
 
 <style>
+  .device-settings {
+    margin: 6px 0 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--text-sm);
+  }
+  .device-settings li {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 10px;
+    padding: 2px 0;
+  }
+  .device-settings code {
+    overflow-wrap: anywhere;
+  }
+  .device-settings span {
+    color: var(--text-faint);
+  }
   .sections {
     display: flex;
     flex-direction: column;

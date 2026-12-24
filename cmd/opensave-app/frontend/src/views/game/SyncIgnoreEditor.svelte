@@ -183,7 +183,7 @@
               <label class="file" class:excluded={isExcluded(f)}>
                 <input type="checkbox" checked={isExcluded(f)} disabled={alwaysRestored(f)} on:change={() => toggleFile(f)} />
                 <span class="path">{#if f.location}<span class="loc">{f.location}</span>{/if}{f.path}</span>
-                {#if alwaysRestored(f)}<span class="tag">{$t('game.restore.alwaysRestored')}</span>{:else if f.excluded}<span class="tag">{tr('leftOut')}</span>{/if}
+                {#if alwaysRestored(f)}<span class="tag">{$t('game.restore.alwaysRestored')}</span>{:else if f.excluded}<span class="tag">{!restoreList && (f.source === 'database' || f.source === 'detected') ? $t('game.ignore.leftOutSettings') : tr('leftOut')}</span>{/if}
               </label>
             {/each}
           </div>
