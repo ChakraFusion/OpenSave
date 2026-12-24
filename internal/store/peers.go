@@ -384,6 +384,7 @@ func (s *Store) GetSyncState(gameID, peerID string) (files, dirs []string, err e
 // after a successful sync — matches the JS app's Set-replace-in-full
 // approach rather than incremental row-level tracking.
 func (s *Store) SetSyncState(gameID, peerID string, files, dirs []string) error {
+	s.forgetSharedWhole(gameID, peerID)
 	if files == nil {
 		files = []string{}
 	}

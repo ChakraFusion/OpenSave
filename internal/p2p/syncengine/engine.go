@@ -490,6 +490,14 @@ func (e *Engine) SyncWithPeer(ctx context.Context, gameID string, peer Peer) (Re
 		AppID: game.AppID, CoverURL: game.CoverURL,
 	}
 
+	// 0. Nothing changed on either side since they last agreed: say so and
+	// stop, without moving either manifest. Quietly, too — this is the
+	// answer for nearly every game on every periodic pass.
+	res, done, prefetched := e.quickInSync(ctx, gameID, game, peer, query)
+	if done {
+		return res, nil
+	}
+
 	// Said once there is something to do (after the in-sync check below),
 	// not here: a line per game per peer per periodic pass, most of them
 	// followed by "already in sync", rotated everything else out of the log
@@ -498,7 +506,12 @@ func (e *Engine) SyncWithPeer(ctx context.Context, gameID string, peer Peer) (Re
 		map[bool]string{true: "WAN relay", false: "direct LAN"}[peer.Wan()])
 
 	// 1. Fetch remote manifest + branch info.
-	remoteData, err := e.Transport.FetchManifest(ctx, peer, gameID, query)
+	var remoteData ManifestResponse
+	if prefetched != nil {
+		remoteData = *prefetched
+	} else {
+		remoteData, err = e.Transport.FetchManifest(ctx, peer, gameID, query)
+	}
 	if err != nil {
 		// The peer simply isn't tracking this game (they untracked it, or
 		// never had it). That's a stable state, not a transient network
@@ -1100,7 +1113,7 @@ func (e *Engine) lineageSets(gameID, peerID string) (files, dirs map[string]stru
 // rebuild. Nothing new enters by this rule: a path has to have been in the
 // intersection once already, which is the confirmation the paragraph above
 // insists on.
-func (e *Engine) persistLineage(gameID, peerID string, local, remote delta.Manifest) {
+func (e *Engine) persistLineage(gameID, peerID string, local, remote delta.Manifest) (recorded bool) {
 	files, dirs := IntersectLineage(local, remote)
 	oldFiles, oldDirs, err := e.Store.GetSyncState(gameID, peerID)
 	if err == nil {
@@ -1116,7 +1129,9 @@ func (e *Engine) persistLineage(gameID, peerID string, local, remote delta.Manif
 	dirs = filterPathList(dirs, rules)
 	if err := e.Store.SetSyncState(gameID, peerID, files, dirs); err != nil {
 		e.Log("warn", fmt.Sprintf("persist sync lineage failed: %v", err))
+		return false
 	}
+	return true
 }
 
 // keepPendingDeletions adds back the previously recorded paths that exactly
@@ -1371,8 +1386,7 @@ func (e *Engine) ConfirmInSync(ctx context.Context, gameID string, peer Peer, cl
 	// strength of one folder (see RefreshLineage).
 	paths, _ := e.Store.GameRootPaths(gameID)
 	if claimedHash != "" && local.ManifestHash() == claimedHash && len(paths) == 0 {
-		e.persistLineage(gameID, peer.ID, local, local) // identical sides: lineage = our own paths
-		_ = e.Store.SetAgreedHash(gameID, peer.ID, claimedHash)
+		e.recordAgreed(gameID, peer.ID, local, claimedHash)
 		e.recordSynced(gameID, peer.ID)
 		e.notifySyncConfirmed(gameID)
 		return

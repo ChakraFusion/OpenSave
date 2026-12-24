@@ -803,6 +803,18 @@ func (e *Engine) handleManifest(w http.ResponseWriter, r *http.Request) {
 	if latest, err := e.Snapshots.LatestSnapshot(gameID, ""); err == nil {
 		resp.LatestSnapshot = &syncengine.SnapshotInfo{ID: latest.ID, Timestamp: latest.Timestamp, Comment: latest.Comment}
 	}
+	// The asker already holds the state both devices last agreed on and says
+	// so; if this device still holds it too, "unchanged" is the whole answer.
+	// For a save of a quarter-million files the full manifest is tens of MB
+	// of JSON, and the minute-long reconcile used to fetch it from every peer
+	// every minute to learn that nothing had changed. Single-location games
+	// only: extra locations carry their own bases (see RootHash).
+	if ifHash := r.URL.Query().Get("ifHash"); ifHash != "" && len(manifest.Extra) == 0 &&
+		manifest.ManifestHash() == ifHash {
+		resp.Manifest = delta.Manifest{}
+		resp.Unchanged = true
+		resp.ManifestHash = ifHash
+	}
 	jsonOKCompressed(w, r, resp)
 }
 

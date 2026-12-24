@@ -76,6 +76,9 @@ func (t *lanTransport) FetchManifest(ctx context.Context, peer syncengine.Peer, 
 	if q.Held != "" {
 		params.Set("held", q.Held)
 	}
+	if q.IfHash != "" {
+		params.Set("ifHash", q.IfHash)
+	}
 
 	var resp syncengine.ManifestResponse
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, peerURL(peer, "/manifest/"+gameID)+"?"+params.Encode(), nil)

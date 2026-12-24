@@ -177,6 +177,8 @@ func (s *Store) SharedFiles(gameID string) (map[string]map[string]struct{}, erro
 // here reads as deleted here, and forgetting it turns the other device's
 // copy into one to fetch.
 func (s *Store) ForgetSharedPaths(gameID, root string, files []string, keepDirs map[string]struct{}) error {
+	s.forgetSharedWhole(gameID, "")
+	defer s.forgetSharedWhole(gameID, "")
 	drop := map[string]bool{}
 	for _, f := range files {
 		drop[f] = true

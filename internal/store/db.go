@@ -26,6 +26,7 @@ var migrationsFS embed.FS
 type Store struct {
 	db           *sqlx.DB
 	claimWaitFor time.Duration // test-injectable admission bound; defaults to 30s
+	whole        wholeShared   // see shared_whole.go
 	path         string        // the database file, for EnableIncrementalVacuum's space check
 }
 
