@@ -58,6 +58,9 @@ func (d *Daemon) detectSettingsDue(ctx context.Context) {
 		if !d.PlayingSince(game.ID).IsZero() {
 			continue
 		}
+		// A game tracked without an App ID: which game its folder says it is
+		// is suggested, to be confirmed on the game's page.
+		d.suggestGameDatabaseLink(game)
 		mark := d.Store.Mark(settingsDetectMark(game.ID))
 		want := detectorVersion + "|" + game.SavePath
 		if prev, at, ok := strings.Cut(mark, "@"); ok && prev == want {
