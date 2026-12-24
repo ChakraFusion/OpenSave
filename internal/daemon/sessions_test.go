@@ -478,6 +478,18 @@ func TestActivityWithoutASessionIsHandledAsPlay(t *testing.T) {
 	}
 }
 
+// The names a game's install folder is recognised by: never a generic folder,
+// and the game's own name only when it could hardly be another folder's.
+func TestInstallFolderNames(t *testing.T) {
+	d := newTestDaemon(t)
+	for name, want := range map[string]bool{"Crimson Desert": true, "Rust": false, "Games": false, "Satisfactory": true} {
+		got := d.installFolderNames(store.Game{ID: name, Name: name})
+		if (len(got) > 0) != want {
+			t.Errorf("%q: folder names %v, want some = %v", name, got, want)
+		}
+	}
+}
+
 // A game whose sessions this device sees is not held while it is closed: a
 // change then is not play, and is sent at once. Nor is one just after a
 // session's end, the game writing as it closes. Only a game whose program is

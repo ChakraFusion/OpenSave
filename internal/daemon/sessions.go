@@ -118,6 +118,7 @@ func (d *Daemon) pollSessionsAt(now time.Time) {
 	}
 	procs = d.activeProcessesAt(procs, now)
 	running := sessions.Running(procs, targets)
+	d.rememberInstallFolders(procs, targets, running)
 	d.notePrograms(procs, targets, learn, running)
 	d.endQuietSessions(running, sessions.CPUOf(procs, targets), now)
 	d.sessions.tracker.Poll(running, now)
@@ -174,6 +175,10 @@ func (d *Daemon) sessionTargets() ([]sessions.Target, map[string]bool, error) {
 			}
 		}
 		dir, viaSteam := installFolder(g, byAppID, byFolder)
+		if dir == "" {
+			dir = d.knownInstallFolder(g.ID)
+		}
+		t.FolderNames = d.installFolderNames(g)
 		if dir != "" {
 			t.Dirs = append(t.Dirs, dir)
 		}
@@ -227,6 +232,9 @@ func (d *Daemon) InstallState(g store.Game) string {
 	}
 	byAppID, byFolder, steam := d.installDirs()
 	if dir, _ := installFolder(g, byAppID, byFolder); dir != "" {
+		return InstallFound
+	}
+	if d.knownInstallFolder(g.ID) != "" {
 		return InstallFound
 	}
 	if g.AppID != "" && steam {
@@ -955,6 +963,84 @@ func (d *Daemon) activityQuiet(gameID string) {
 	})
 }
 
+// Games installed where no library lists them — a folder of the user's own,
+// "G:\Games\Crimson Desert" — are found by the name of their install folder:
+// the names the game database knows it by, and the game's own name when it
+// is specific enough not to be a folder of something else. Once a session
+// has been seen that way, the folder is remembered, so the game is known to
+// be installed and its programs can be told by name (programsIn).
+
+// genericFolders are names no game's folder is recognised by alone.
+var genericFolders = map[string]bool{
+	"games": true, "game": true, "steam": true, "steamapps": true, "common": true, "program files": true,
+	"program files x86": true, "bin": true, "bin64": true, "win64": true, "binaries": true, "launcher": true,
+	"data": true, "x64": true, "app": true, "client": true, "epic games": true, "gog games": true,
+}
+
+func (d *Daemon) installFolderNames(g store.Game) []string {
+	var names []string
+	add := func(n string) {
+		n = sessions.FolderName(n)
+		if n == "" || genericFolders[n] {
+			return
+		}
+		for _, have := range names {
+			if have == n {
+				return
+			}
+		}
+		names = append(names, n)
+	}
+	d.devMu.Lock()
+	db := d.devDBLocked()
+	d.devMu.Unlock()
+	for _, n := range db.InstallNames(g.Name, g.AppID) {
+		if len(sessions.FolderName(n)) >= 4 {
+			add(n)
+		}
+	}
+	// The game's own name only when it could hardly name anything else:
+	// two words, or one long one. "Rust" is a folder in every Rust toolchain.
+	if n := sessions.FolderName(g.Name); strings.Contains(n, " ") && len(n) >= 6 || len(n) >= 10 {
+		add(g.Name)
+	}
+	return names
+}
+
+func installFolderMark(gameID string) string { return "installdir:" + gameID }
+
+// knownInstallFolder is the install folder a session of the game was seen
+// running from, when it is still there.
+func (d *Daemon) knownInstallFolder(gameID string) string {
+	dir := d.Store.Mark(installFolderMark(gameID))
+	if dir == "" {
+		return ""
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return ""
+	}
+	return dir
+}
+
+// rememberInstallFolders records, for each game found running by the name of
+// its install folder, which folder that was.
+func (d *Daemon) rememberInstallFolders(procs []sessions.Proc, targets []sessions.Target, running map[string]int) {
+	for _, t := range targets {
+		pid, ok := running[t.GameID]
+		if !ok || len(t.Dirs) > 0 {
+			continue
+		}
+		for _, p := range procs {
+			if p.PID != pid {
+				continue
+			}
+			if dir := sessions.FolderOf(p, t); dir != "" && d.Store.Mark(installFolderMark(t.GameID)) != dir {
+				_ = d.Store.SetMark(installFolderMark(t.GameID), dir)
+			}
+		}
+	}
+}
+
 // playingHere says whether a game counts as being played on this device, for
 // the sync engine (syncengine/playing.go): a session is open, a stretch of
 // changes is (noteActivity) — or one is about to be: a change made here waits
@@ -972,11 +1058,14 @@ func (d *Daemon) playingHere(gameID string) bool {
 const sessionEndGrace = 2 * time.Minute
 
 // recognisedLocked reports a game whose sessions this device sees: one has
-// been recorded. While no session of such
+// been recorded, or the folder it ran from is known. While no session of such
 // a game is open, a change to its save is not play, and is sent at once;
 // only a game whose program is not seen is held as a stretch (noteActivity).
 // Called with sessions.mu held.
 func (d *Daemon) recognisedLocked(gameID string) bool {
+	if dir := d.Store.Mark(installFolderMark(gameID)); dir != "" {
+		return true
+	}
 	st, err := d.Store.PlayStatsFor(gameID)
 	return err == nil && st.Sessions > 0
 }
