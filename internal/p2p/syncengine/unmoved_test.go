@@ -2,10 +2,43 @@ package syncengine
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/opensave/opensave/internal/delta"
 )
+
+// A save emptied before the filesystem has said so: the remembered state still
+// says it holds files, and the sync must not carry the deletion over.
+func TestEmptied_BeforeTheWatchHeardOfIt(t *testing.T) {
+	env, _ := setupIfHashEngine(t)
+	ctx := context.Background()
+	write(t, env.localDir, "save.dat", "same")
+	write(t, env.remoteDir, "save.dat", "same")
+	if _, err := env.engine.SyncGame(ctx, "game1", []Peer{env.peer}); err != nil {
+		t.Fatal(err)
+	}
+	delta.WatchBegan(env.localDir, func() bool { return true })
+	t.Cleanup(func() { delta.WatchEnded(env.localDir) })
+	if _, _, err := delta.CurrentHash(env.localDir); err != nil {
+		t.Fatal(err)
+	}
+	// No Disturbed: the event is still on its way. The peer changed, so this
+	// is no quick answer.
+	if err := os.Remove(filepath.Join(env.localDir, "save.dat")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, env.remoteDir, "other.dat", "new there")
+
+	if _, err := env.engine.SyncGame(ctx, "game1", []Peer{env.peer}); !errors.Is(err, ErrHeld) {
+		t.Errorf("the sync of an emptied save ended with %v, want it held", err)
+	}
+	if got := readFile(t, env.remoteDir, "save.dat"); got != "same" {
+		t.Errorf("the other device's copy is %q, want it kept", got)
+	}
+}
 
 // "Keep mine" records the agreement while the other device still holds its own
 // save, with only the files both had. Once it has taken this one, confirming

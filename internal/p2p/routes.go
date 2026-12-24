@@ -769,6 +769,21 @@ func (e *Engine) handleManifest(w http.ResponseWriter, r *http.Request) {
 	if rootsErr != nil {
 		extra = nil
 	}
+	// The asker already holds the state both devices last agreed on and says
+	// so; if this device still holds it too, "unchanged" is the whole answer.
+	// For a save of a quarter-million files the full manifest is tens of MB
+	// of JSON, and the minute-long reconcile used to fetch it from every peer
+	// every minute to learn that nothing had changed. Single-location games
+	// only: extra locations carry their own bases (see RootHash). Asked first,
+	// since for a save nothing has touched it needs no manifest at all
+	// (delta.CurrentHash).
+	ifHash := r.URL.Query().Get("ifHash")
+	if ifHash != "" && rootsErr == nil && len(extra) == 0 {
+		if hash, _, err := delta.CurrentHash(game.SavePath); err == nil && hash == ifHash {
+			e.serveUnchanged(w, r, gameID, game, query, hash)
+			return
+		}
+	}
 	manifest, failures, err := delta.BuildMultiManifest(game.SavePath, extra)
 	if err != nil {
 		jsonError(w, http.StatusInternalServerError, "manifest build failed: "+err.Error())
@@ -790,9 +805,16 @@ func (e *Engine) handleManifest(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusInternalServerError, "cannot read root mapping generation")
 		return
 	}
+	resp := e.manifestResponse(gameID, game, query)
+	resp.RootMappedMs = rootGenerations
+	resp.Manifest = manifest
+	jsonOKCompressed(w, r, resp)
+}
+
+// manifestResponse is everything a manifest request is answered with but the
+// manifest itself.
+func (e *Engine) manifestResponse(gameID string, game store.Game, query manifestGameQuery) syncengine.ManifestResponse {
 	resp := syncengine.ManifestResponse{
-		RootMappedMs:      rootGenerations,
-		Manifest:          manifest,
 		ActiveBranch:      game.ActiveBranch,
 		Proto:             ServedProto(),
 		DeletionConfirmed: e.Sync.DeletionConfirmed(game.ID),
@@ -803,18 +825,22 @@ func (e *Engine) handleManifest(w http.ResponseWriter, r *http.Request) {
 	if latest, err := e.Snapshots.LatestSnapshot(gameID, ""); err == nil {
 		resp.LatestSnapshot = &syncengine.SnapshotInfo{ID: latest.ID, Timestamp: latest.Timestamp, Comment: latest.Comment}
 	}
-	// The asker already holds the state both devices last agreed on and says
-	// so; if this device still holds it too, "unchanged" is the whole answer.
-	// For a save of a quarter-million files the full manifest is tens of MB
-	// of JSON, and the minute-long reconcile used to fetch it from every peer
-	// every minute to learn that nothing had changed. Single-location games
-	// only: extra locations carry their own bases (see RootHash).
-	if ifHash := r.URL.Query().Get("ifHash"); ifHash != "" && len(manifest.Extra) == 0 &&
-		manifest.ManifestHash() == ifHash {
-		resp.Manifest = delta.Manifest{}
-		resp.Unchanged = true
-		resp.ManifestHash = ifHash
+	return resp
+}
+
+// serveUnchanged answers a manifest request from a device that holds what this
+// one does.
+func (e *Engine) serveUnchanged(w http.ResponseWriter, r *http.Request, gameID string, game store.Game, query manifestGameQuery, hash string) {
+	e.Sync.NoteServedHash(game.ID, lanPeerID(r), hash)
+	generations, err := e.Store.GameRootsMappedSince(gameID)
+	if err != nil {
+		jsonError(w, http.StatusInternalServerError, "cannot read root mapping generation")
+		return
 	}
+	resp := e.manifestResponse(gameID, game, query)
+	resp.RootMappedMs = generations
+	resp.Unchanged = true
+	resp.ManifestHash = hash
 	jsonOKCompressed(w, r, resp)
 }
 

@@ -36,8 +36,8 @@ func (e *Engine) quickInSync(ctx context.Context, gameID string, game store.Game
 	if conflicted {
 		return Result{}, false, nil
 	}
-	local, err := e.ReadManifest(ctx, gameID, game.SavePath)
-	if err != nil || len(local.Extra) > 0 || local.ManifestHash() != agreed {
+	hash, files, err := e.currentHash(ctx, game)
+	if err != nil || hash != agreed {
 		return Result{}, false, nil
 	}
 
@@ -60,13 +60,17 @@ func (e *Engine) quickInSync(ctx context.Context, gameID string, game store.Game
 	// recorded: the base is unchanged, and the lineage with it once it is known
 	// to be whole (store/shared_whole.go).
 	if !e.Store.SharedWhole(gameID, peer.ID, agreed) {
+		local, err := e.ReadManifest(ctx, gameID, game.SavePath)
+		if err != nil || local.ManifestHash() != agreed {
+			return Result{}, false, nil
+		}
 		e.recordAgreed(gameID, peer.ID, local, agreed)
 	}
 	e.Transport.ReportSyncEvent(peer, gameID, "in-sync", map[string]any{
 		"peerName":     e.deviceName(),
 		"manifestHash": agreed,
 	})
-	if resp.LatestSnapshot != nil && len(local.Files) > 0 && !e.keepsSaveAt(gameID, game, resp.LatestSnapshot.ID, agreed) {
+	if resp.LatestSnapshot != nil && files > 0 && !e.keepsSaveAt(gameID, game, resp.LatestSnapshot.ID, hash) {
 		e.recordMirrorSnapshot(gameID, game, peer, *resp.LatestSnapshot,
 			fmt.Sprintf("Synced from peer: %s (%s)", peer.Name, resp.LatestSnapshot.Comment))
 	}

@@ -315,6 +315,9 @@ func (e *Engine) checkHold(gameID string, serving, settled bool) (held bool, err
 		// A hold already waiting keeps waiting; nothing new is decided.
 		return has && hold.State != store.HoldConfirmed && (serving || hold.State == store.HoldAsking), nil
 	}
+	if !has && e.holdsFiles(game) {
+		return false, nil // the usual case: nothing held, and nothing emptied
+	}
 	x, err := e.emptiedLocations(game)
 	if err != nil {
 		// Cannot tell: a hold already waiting keeps waiting; otherwise this
@@ -364,6 +367,17 @@ func (e *Engine) checkHold(gameID string, serving, settled bool) (held bool, err
 		return true, nil
 	}
 	return false, nil
+}
+
+// holdsFiles reports whether a game with one save location and no rules has any
+// save file, as cheaply as that can be known (delta.CurrentHash). False for any
+// other game, and where it cannot be told: emptiedLocations then looks.
+func (e *Engine) holdsFiles(game store.Game) bool {
+	if !e.oneFolderNoRules(game.ID) {
+		return false
+	}
+	_, files, err := delta.CurrentHash(game.SavePath)
+	return err == nil && files > 0
 }
 
 // ConfirmHold records the answer "delete them on the other devices too".

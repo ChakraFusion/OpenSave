@@ -1,7 +1,10 @@
 package syncengine
 
 import (
+	"context"
+
 	"github.com/opensave/opensave/internal/delta"
+	"github.com/opensave/opensave/internal/store"
 )
 
 // oneFolderNoRules reports whether a game's ManifestHash is the whole of what
@@ -9,6 +12,17 @@ import (
 func (e *Engine) oneFolderNoRules(gameID string) bool {
 	roots, err := e.Store.GameRootPaths(gameID)
 	return err == nil && len(roots) == 0 && e.rulesFor(gameID).Empty()
+}
+
+// currentHash is delta.CurrentHash of the game's save folder, held still
+// while it is read, as ReadManifest does.
+func (e *Engine) currentHash(ctx context.Context, game store.Game) (hash string, files int, err error) {
+	done, err := e.Reading(ctx, game.ID)
+	if err != nil {
+		return "", 0, err
+	}
+	defer done()
+	return delta.CurrentHash(game.SavePath)
 }
 
 // recordAgreed records a state both devices hold: the base, and as shared

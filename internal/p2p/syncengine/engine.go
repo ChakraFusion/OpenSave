@@ -396,6 +396,9 @@ func (e *Engine) SyncGame(ctx context.Context, gameID string, onlinePeers []Peer
 			busy = true
 			continue
 		}
+		if errors.Is(err, ErrHeld) {
+			return nil, ErrHeld // no device is synced with, as above
+		}
 		if errors.Is(err, errSaveUnwritable) {
 			// Said once when it was found (unwritable.go); waiting meanwhile.
 			results[peer.ID] = Result{Status: "unwritable", PeerID: peer.ID, PeerName: peer.Name}
@@ -629,6 +632,16 @@ func (e *Engine) SyncWithPeer(ctx context.Context, gameID string, peer Peer) (Re
 	// are left out the same way.
 	localManifest = filterManifest(localManifest, ignoreRules)
 	remoteData.Manifest = filterManifest(remoteData.Manifest, ignoreRules)
+
+	// Emptied since SyncGame asked, or so shortly before that the filesystem had
+	// not said so yet (delta.CurrentHash): asked again now that the folder has
+	// been read, before anything is deleted on the other device for it.
+	if len(localManifest.Files) == 0 && len(remoteData.Manifest.Files) > 0 && !aligned {
+		delta.Disturbed(game.SavePath)
+		if held, err := e.checkHoldSettled(ctx, gameID); err == nil && held {
+			return Result{}, ErrHeld
+		}
+	}
 
 	// 3. Existing unresolved conflict blocks further syncing.
 	e.mu.Lock()

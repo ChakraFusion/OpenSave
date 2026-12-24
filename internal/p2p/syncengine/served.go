@@ -55,10 +55,17 @@ func servedKey(gameID, peerID string) string { return gameID + "\x00" + peerID }
 
 // NoteServed records that this device served the game's manifest m to peerID.
 func (e *Engine) NoteServed(gameID, peerID string, m delta.Manifest) {
+	if peerID != "" {
+		e.NoteServedHash(gameID, peerID, m.ManifestHash())
+	}
+}
+
+// NoteServedHash is NoteServed for a caller that knows the manifest's hash.
+func (e *Engine) NoteServedHash(gameID, peerID, hash string) {
 	if peerID == "" {
 		return
 	}
-	st := servedState{hash: m.ManifestHash(), base: e.Store.GetAgreedHash(gameID, peerID), at: time.Now()}
+	st := servedState{hash: hash, base: e.Store.GetAgreedHash(gameID, peerID), at: time.Now()}
 	e.servedMu.Lock()
 	defer e.servedMu.Unlock()
 	if e.served == nil {
