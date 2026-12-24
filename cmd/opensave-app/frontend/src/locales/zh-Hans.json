@@ -1137,6 +1137,7 @@
   "snapshots.kind.automatic": "自动",
   "snapshots.kind.snapshot": "快照",
   "settings.appearance.scaleDefault": "(默认)",
+  "devices.linkSpeedTitle": "{when} 测得。",
   "shell.search": "搜索游戏、快照和页面",
   "shell.sidebar.button": "收起或展开侧边栏（{key}+B 隐藏）",
   "shell.sidebar.full": "完整",

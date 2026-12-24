@@ -30,6 +30,7 @@
   import { isHandheld } from '../../lib/devices.js';
   import { protectionState } from '../../lib/protection.js';
   import { peerWhere, gamesOnBoth, recentWith, coversAcross, isOlder, syncingWith } from '../../lib/devicesview.js';
+  import { speedLabel } from '../../lib/transfers.js';
   import { timeAgoParts } from '../../lib/timeago.js';
   import { t } from '../../lib/i18n.js';
 
@@ -123,7 +124,7 @@
     <div class="parts" class:two={!lately.length}>
       <dl class="facts">
         <div><dt>{$t('devices.card.lastSynced')}</dt>{#key peer.lastSynced}<dd in:rise={{ y: 4 }}>{ago(peer.lastSynced)}</dd>{/key}</div>
-        <div><dt>{$t('devices.card.connection')}</dt><dd>{peer.address === 'relay' ? $t('devices.card.viaInternet') : $t('devices.card.direct')}</dd></div>
+        <div><dt>{$t('devices.card.connection')}</dt><dd>{peer.address === 'relay' ? $t('devices.card.viaInternet') : $t('devices.card.direct')}{#if peer.link?.bytesPerSec}, <span title={$t('devices.linkSpeedTitle', { when: ago(peer.link.measuredMs) })}>{speedLabel(peer.link.bytesPerSec)}</span>{/if}</dd></div>
         <div><dt>OpenSave</dt><dd class:warn={older} title={older ? $t('devices.card.olderTitle') : ''}>{peer.appVersion || '—'}{#if older}<span class="tag">{$t('devices.card.older')}</span>{/if}</dd></div>
       </dl>
 

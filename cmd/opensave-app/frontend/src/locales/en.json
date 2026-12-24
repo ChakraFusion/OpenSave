@@ -1300,6 +1300,7 @@
   "snapshots.kind.automatic": "Automatic",
   "snapshots.kind.snapshot": "Snapshot",
   "settings.appearance.scaleDefault": "(default)",
+  "devices.linkSpeedTitle": "Measured {when}.",
   "shell.search": "Search games, snapshots and pages",
   "shell.sidebar.button": "Fold or open the sidebar ({key}+B hides it)",
   "shell.sidebar.full": "Full",
