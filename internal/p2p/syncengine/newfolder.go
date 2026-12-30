@@ -2,6 +2,7 @@ package syncengine
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -89,6 +90,10 @@ func (e *Engine) fetchManifest(ctx context.Context, peer Peer, gameID string, q 
 	asked := time.Now().UnixMilli()
 	answer, err := e.Transport.FetchManifest(ctx, peer, gameID, q)
 	answer.asked = asked
+	if err == nil && answer.Unchanged && q.IfHash == "" {
+		// Not asked, and its empty list must not read as an empty save.
+		return ManifestResponse{}, errors.New("the device left out its list of files without being asked")
+	}
 	if err == nil {
 		e.TakeAutoSync(gameID, peer.ID, answer.AutoSync)
 		e.noteDatesSwitches(peer.ID, answer.BranchSince != nil)

@@ -168,6 +168,10 @@ type Engine struct {
 	topologyMutations map[string]bool
 	// writtenAt is when a sync last stopped writing each game (BeingWritten).
 	writtenAt map[string]time.Time
+	// sameListMu guards sameList: per game and peer, what the lists of files of
+	// the two hashed to when last found to be the same (unchanged.go).
+	sameListMu sync.Mutex
+	sameList   map[string]string
 	// servedMu guards served: the save states this device recently handed
 	// each peer, per game (served.go).
 	servedMu sync.Mutex
@@ -656,9 +660,9 @@ func (e *Engine) SyncWithPeer(ctx context.Context, gameID string, peer Peer) (Re
 		map[bool]string{true: "WAN relay", false: "direct LAN"}[peer.Wan()])
 
 	// 1. Fetch remote manifest + branch info.
-	remoteData, err := e.fetchManifest(ctx, peer, gameID, query)
+	remoteData, read, err := e.fetchListIfChanged(ctx, peer, game, query) // unchanged.go
 	if err == nil && e.shareSyncList(ctx, gameID, peer, remoteData.SyncList) {
-		remoteData, err = e.fetchManifest(ctx, peer, gameID, query)
+		remoteData, read, err = e.fetchListIfChanged(ctx, peer, game, query)
 	}
 	if err != nil {
 		// The peer simply isn't tracking this game (they untracked it, or
@@ -792,6 +796,8 @@ func (e *Engine) SyncWithPeer(ctx context.Context, gameID string, peer Peer) (Re
 	var localManifest delta.Manifest
 	if aligned {
 		localManifest, err = delta.BuildManifest(game.SavePath)
+	} else if read != nil && read.at == e.whereSaveIs(gameID) {
+		localManifest = read.manifest // a moment ago, after the peer answered
 	} else {
 		localManifest, err = e.readHeld(ctx, gameID, delta.PrimaryRoot, game.SavePath, ignoreRules) // behind.go
 	}
@@ -1133,6 +1139,7 @@ func (e *Engine) SyncWithPeer(ctx context.Context, gameID string, peer Peer) (Re
 
 	if !decision.HasChanges() {
 		e.persistLineage(gameID, peer.ID, localManifest, remoteData.Manifest)
+		e.noteSameList(gameID, peer.ID, unfilteredLocal, unfilteredRemote)
 		e.clearLeft(gameID, delta.PrimaryRoot, peer.ID)
 		// How the peer came to this save leads to the save here too, as when
 		// it is taken: a file the peer got and deleted again must not be

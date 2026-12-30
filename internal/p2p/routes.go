@@ -528,6 +528,8 @@ type manifestGameQuery struct {
 	// AutoSync is syncengine.ManifestQuery.AutoSync, nil from a version that
 	// does not send it.
 	AutoSync *store.AutoSync
+	// IfHash is syncengine.ManifestQuery.IfHash.
+	IfHash string
 }
 
 func manifestQueryFromURL(q url.Values) manifestGameQuery {
@@ -541,6 +543,7 @@ func manifestQueryFromURL(q url.Values) manifestGameQuery {
 
 		NewFolders: q["newFolder"],
 		AutoSync:   autoSyncFromQuery(q),
+		IfHash:     q.Get("ifHash"),
 	}
 }
 
@@ -915,7 +918,17 @@ func (e *Engine) handleManifest(w http.ResponseWriter, r *http.Request) {
 	if latest, err := e.Snapshots.LatestSnapshot(gameID, ""); err == nil {
 		resp.LatestSnapshot = &syncengine.SnapshotInfo{ID: latest.ID, Timestamp: latest.Timestamp, Comment: latest.Comment}
 	}
+	if listKnown(manifest, query.IfHash) {
+		resp.Manifest, resp.Unchanged = delta.Manifest{}, true
+	}
 	jsonOKCompressed(w, r, resp)
+}
+
+// listKnown says whether the asker can write the list of files itself
+// (syncengine/unchanged.go). For a save of a quarter of a million files that is
+// tens of MB of JSON, once a minute for each device.
+func listKnown(m delta.Manifest, ifHash string) bool {
+	return ifHash != "" && len(m.Extra) == 0 && m.ManifestHash() == ifHash
 }
 
 // holdForServing holds the game's save still for a manifest to be served from

@@ -723,9 +723,10 @@ func (w *WanClient) serveManifest(route string, body json.RawMessage, peerID str
 
 			NewFolders []string        `json:"newFolders"`
 			AutoSync   *store.AutoSync `json:"autoSync"`
+			IfHash     string          `json:"ifHash"`
 		}
 		if json.Unmarshal(body, &b) == nil && (b.Name != "" || b.SavePath != "") {
-			query = manifestGameQuery{Name: b.Name, SavePath: b.SavePath, IsFile: b.IsFile, AppID: b.AppID, CoverURL: b.CoverURL, Held: b.Held, NewFolders: b.NewFolders, AutoSync: b.AutoSync}
+			query = manifestGameQuery{Name: b.Name, SavePath: b.SavePath, IsFile: b.IsFile, AppID: b.AppID, CoverURL: b.CoverURL, Held: b.Held, NewFolders: b.NewFolders, AutoSync: b.AutoSync, IfHash: b.IfHash}
 		}
 	}
 
@@ -810,6 +811,9 @@ func (w *WanClient) serveManifest(route string, body json.RawMessage, peerID str
 		resp["latestSnapshot"] = syncengine.SnapshotInfo{ID: latest.ID, Timestamp: latest.Timestamp, Comment: latest.Comment}
 	} else {
 		resp["latestSnapshot"] = nil
+	}
+	if listKnown(manifest, query.IfHash) {
+		resp["manifest"], resp["unchanged"] = delta.Manifest{}, true
 	}
 	return 200, resp
 }

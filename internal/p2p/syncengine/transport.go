@@ -119,6 +119,11 @@ type ManifestResponse struct {
 	// the asker asks them.
 	UndecidedCopies map[string]string `json:"undecidedCopies,omitempty"`
 
+	// Unchanged says Manifest was left out: it still hashes to
+	// ManifestQuery.IfHash (unchanged.go). Only ever set when asked. A peer that
+	// predates it ignores the question and sends the list.
+	Unchanged bool `json:"unchanged,omitempty"`
+
 	// asked is when this device asked for it, in Unix milliseconds.
 	asked int64
 
@@ -161,6 +166,9 @@ type ManifestQuery struct {
 	// AutoSync is the game's "Sync automatically" switch on this device
 	// (autosync.go).
 	AutoSync *store.AutoSync
+	// IfHash is what the two saves hashed to when last found to be the same: a
+	// peer whose save still does may leave its list out (unchanged.go).
+	IfHash string
 }
 
 // BlockData is one fetched block.

@@ -80,6 +80,9 @@ func (t *lanTransport) FetchManifest(ctx context.Context, peer syncengine.Peer, 
 		params.Add("newFolder", name) // empty for the main one
 	}
 	autoSyncToQuery(params, q.AutoSync)
+	if q.IfHash != "" {
+		params.Set("ifHash", q.IfHash)
+	}
 
 	var resp syncengine.ManifestResponse
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, peerURL(peer, "/manifest/"+gameID)+"?"+params.Encode(), nil)
