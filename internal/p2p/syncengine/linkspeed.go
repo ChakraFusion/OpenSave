@@ -154,8 +154,13 @@ func (e *Engine) recordLinkRate(peer Peer, bytes int64, d, minTime time.Duration
 	}
 }
 
-// OrderBySpeed sorts peers fastest first, keeping the given order among
-// equals.
+// OrderBySpeed puts faster peers first, and keeps the given order among those
+// about as fast (none slowerBy times slower than the fastest of them).
+//
+// Measured speeds of like connections differ by chance. Sorted by the bare
+// numbers, each device went through the others in an order of its own, and
+// when several had changed a save, each asked about a different one first:
+// four answers on one device where one settles it.
 func (e *Engine) OrderBySpeed(peers []Peer) []Peer {
 	out := append([]Peer(nil), peers...)
 	rates := make(map[string]float64, len(out))
@@ -163,6 +168,19 @@ func (e *Engine) OrderBySpeed(peers []Peer) []Peer {
 		rates[p.ID] = e.expectedRate(p)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return rates[out[i].ID] > rates[out[j].ID] })
+	given := make(map[string]int, len(peers))
+	for i, p := range peers {
+		given[p.ID] = i
+	}
+	for start := 0; start < len(out); {
+		end := start + 1
+		for end < len(out) && rates[out[end].ID]*slowerBy > rates[out[start].ID] {
+			end++
+		}
+		alike := out[start:end]
+		sort.SliceStable(alike, func(i, j int) bool { return given[alike[i].ID] < given[alike[j].ID] })
+		start = end
+	}
 	return out
 }
 

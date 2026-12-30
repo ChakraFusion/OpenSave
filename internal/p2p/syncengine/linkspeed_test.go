@@ -3,6 +3,7 @@ package syncengine
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -50,6 +51,22 @@ func TestOrderBySpeed(t *testing.T) {
 	e2 := New(env.store, nil, env.transport)
 	if e2.Link(vpn).BytesPerSec == 0 {
 		t.Error("the measured link was not kept")
+	}
+}
+
+// Like connections measure differently by chance: they stay in the order they
+// are given in, so that every device goes through the others the same way.
+func TestOrderBySpeed_LikeConnectionsKeepTheirOrder(t *testing.T) {
+	e := setupEngine(t).engine
+	var peers []Peer
+	for i, mb := range []int64{300, 443, 239, 618} {
+		p := Peer{ID: string(rune('A' + i)), Address: "192.168.1.2"}
+		e.noteLinkRate(p, mb<<21, 2*time.Second)
+		peers = append(peers, p)
+	}
+	relay := Peer{ID: "relay", Address: "relay"}
+	if got := strings.Join(ids(e.OrderBySpeed(append([]Peer{relay}, peers...))), ""); got != "ABCDrelay" {
+		t.Errorf("order %s, want ABCD as given, and the relay last", got)
 	}
 }
 
