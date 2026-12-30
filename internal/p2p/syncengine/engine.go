@@ -2488,6 +2488,7 @@ func (e *Engine) pullFiles(ctx context.Context, peer Peer, gameID string, game s
 			e.noteTaking(gameID)
 		}
 	}()
+	batched := map[string]bool{} // files that came in a batch, which has said so
 	place := func(relPath, localFilePath string, writer *delta.PatchWriter) error {
 		// A file this device recorded deleting must not be written back, even
 		// though the plan says to pull it.
@@ -2528,7 +2529,9 @@ func (e *Engine) pullFiles(ctx context.Context, peer Peer, gameID string, game s
 			owntouch.Settled(localFilePath)
 		}
 		pulled = append(pulled, relPath)
-		e.Log("info", "file updated: "+relPath)
+		if !batched[relPath] {
+			e.Log("info", "file updated: "+relPath)
+		}
 		return nil
 	}
 
@@ -2538,11 +2541,7 @@ func (e *Engine) pullFiles(ctx context.Context, peer Peer, gameID string, game s
 	// save changed under it — left a folder that was part one save and part the
 	// other. No game wrote that, and to a third device it was a change of this
 	// one's own.
-	type fetched struct {
-		relPath, localFilePath string
-		writer                 *delta.PatchWriter
-	}
-	var ready []fetched
+	var ready []fetchedFile
 	defer func() {
 		// Kept for the next attempt, unless the disk is full of them.
 		avail, known := availableDiskBytes(spaceDir)
@@ -2560,7 +2559,36 @@ func (e *Engine) pullFiles(ctx context.Context, peer Peer, gameID string, game s
 			return err
 		}
 	}
+	// Small files many to a request (batch.go), where there is room to have them
+	// all here at once.
+	if batcher, ok := e.Transport.(BatchFetcher); ok && !oneByOne && !peer.Wan() && remoteData.Proto >= ProtoBatchFiles {
+		var jobs []batchJob
+		for _, relPath := range filesToPull {
+			remoteFile, indices := remoteData.Manifest.Files[relPath], changedBlocks[relPath]
+			if rebuilt[relPath] == nil && batchable(remoteFile, indices) &&
+				delta.IsSafePath(root.Path, relPath) && delta.UnrepresentableName(relPath) == "" {
+				jobs = append(jobs, batchJob{relPath: relPath, localPath: placeOf(relPath), remote: remoteFile, indices: indices})
+			}
+		}
+		done, failed, err := e.fetchBatched(ctx, batcher, peer, gameID, root.Name, jobs, throttle, tracker, reportProgress)
+		ready = append(ready, done...)
+		if err != nil {
+			if e.peerMoved(ctx, peer, gameID, game, root.Name, remoteData.Manifest, filesToPull) {
+				return fmt.Errorf("%w: %v", errSaveMoved, err)
+			}
+			if failed == "" {
+				return err
+			}
+			return e.noteUnwritable(gameID, game.Name, root.Path, filepath.Dir(failed), err)
+		}
+		for _, f := range done {
+			batched[f.relPath] = true
+		}
+	}
 	for _, relPath := range filesToPull {
+		if batched[relPath] {
+			continue
+		}
 		if !delta.IsSafePath(root.Path, relPath) {
 			return fmt.Errorf("path traversal attempt on pulled file %s", relPath)
 		}
@@ -2592,7 +2620,7 @@ func (e *Engine) pullFiles(ctx context.Context, peer Peer, gameID string, game s
 		}
 		// File-boundary progress reporting (always fires).
 		reportProgress(true)
-		ready = append(ready, fetched{relPath, localFilePath, writer})
+		ready = append(ready, fetchedFile{relPath, localFilePath, writer})
 		if oneByOne {
 			if err := place(relPath, localFilePath, writer); err != nil {
 				return err

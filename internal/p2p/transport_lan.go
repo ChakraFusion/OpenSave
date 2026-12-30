@@ -107,6 +107,38 @@ func (t *lanTransport) FetchBlocks(ctx context.Context, peer syncengine.Peer, re
 	return decodeBlocks(resp.Blocks)
 }
 
+// FetchFileBatch fetches the blocks of many files in one request. Only asked
+// of a peer that advertised syncengine.ProtoBatchFiles.
+func (t *lanTransport) FetchFileBatch(ctx context.Context, peer syncengine.Peer, gameID, root string, files []syncengine.FileBlocksRequest) ([]syncengine.FileBlocks, error) {
+	var resp struct {
+		Files []syncengine.FileBlocks `json:"files"`
+	}
+	raw, err := json.Marshal(map[string]any{"root": root, "files": files})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, peerURL(peer, "/files/"+gameID), bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	t.sign(req, peer, raw)
+	if err := doJSONWith(lanBulkClient, req, &resp); err != nil {
+		return nil, err
+	}
+	for i := range resp.Files {
+		if resp.Files[i].Error != "" {
+			continue
+		}
+		blocks, err := decodeBlocks(resp.Files[i].Blocks)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", resp.Files[i].RelPath, err)
+		}
+		resp.Files[i].Blocks = blocks
+	}
+	return resp.Files, nil
+}
+
 func (t *lanTransport) DeleteRemote(ctx context.Context, peer syncengine.Peer, ref syncengine.FileRef) error {
 	return t.postJSON(ctx, peer, peerURL(peer, "/delete-file/"+ref.GameID), map[string]any{"relPath": ref.RelPath, "root": ref.Root}, nil)
 }

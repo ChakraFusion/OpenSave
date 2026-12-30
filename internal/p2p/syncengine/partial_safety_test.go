@@ -38,7 +38,7 @@ func writeSmallFiles(t *testing.T, dir string, n int) {
 	}
 }
 
-func interruptedThenResumed(t *testing.T, env *engineEnv, total, stopAfter int) {
+func interruptedThenResumed(t *testing.T, env *engineEnv, total, stopAfter, kept int) {
 	t.Helper()
 	writeSmallFiles(t, env.remoteDir, total)
 
@@ -66,8 +66,8 @@ func interruptedThenResumed(t *testing.T, env *engineEnv, total, stopAfter int) 
 	if _, err := env.engine.SyncWithPeer(context.Background(), "game1", env.peer); err != nil {
 		t.Fatalf("resumed sync: %v", err)
 	}
-	if n := fetched.Load(); n > int64(total-stopAfter+1) {
-		t.Errorf("fetched %d files after resuming, of the %d that were missing", n, total-stopAfter)
+	if n := fetched.Load(); n > int64(total-kept) {
+		t.Errorf("fetched %d files after resuming, of the %d that were missing", n, total-kept)
 	}
 	if len(env.transport.deletedOnPeer) > 0 {
 		t.Fatalf("the partial copy was propagated as %d deletions on the peer, e.g. %s",
@@ -83,7 +83,17 @@ func interruptedThenResumed(t *testing.T, env *engineEnv, total, stopAfter int) 
 
 func TestPartialPull_InterruptedThenResumed(t *testing.T) {
 	env := setupEngine(t)
-	interruptedThenResumed(t, env, 200, 60)
+	interruptedThenResumed(t, env, 200, 60, 59)
+}
+
+func TestPartialPull_InterruptedThenResumed_Batched(t *testing.T) {
+	// One batch in flight, so the first one (192 files, batchMaxClaimed) is here
+	// before the interruption lands in the second.
+	old := batchWorkers
+	batchWorkers = 1
+	t.Cleanup(func() { batchWorkers = old })
+	env, _ := setupBatchEngine(t, ProtoBatchFiles)
+	interruptedThenResumed(t, env, 600, 300, 192)
 }
 
 // A copy that is part of the save all the same: the app was closed while the
