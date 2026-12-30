@@ -59,7 +59,7 @@ func TestOrderBySpeed(t *testing.T) {
 func TestOrderBySpeed_LikeConnectionsKeepTheirOrder(t *testing.T) {
 	e := setupEngine(t).engine
 	var peers []Peer
-	for i, mb := range []int64{300, 443, 239, 618} {
+	for i, mb := range []int64{106, 443, 878, 5} {
 		p := Peer{ID: string(rune('A' + i)), Address: "192.168.1.2"}
 		e.noteLinkRate(p, mb<<21, 2*time.Second)
 		peers = append(peers, p)
@@ -67,6 +67,9 @@ func TestOrderBySpeed_LikeConnectionsKeepTheirOrder(t *testing.T) {
 	relay := Peer{ID: "relay", Address: "relay"}
 	if got := strings.Join(ids(e.OrderBySpeed(append([]Peer{relay}, peers...))), ""); got != "ABCDrelay" {
 		t.Errorf("order %s, want ABCD as given, and the relay last", got)
+	}
+	if e.waitsForClose(peers, 2) {
+		t.Error("one close device is waited for before another")
 	}
 }
 

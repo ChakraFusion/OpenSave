@@ -123,6 +123,13 @@ func (e *Engine) expectedRate(peer Peer) float64 {
 	return priorRate[l.Kind]
 }
 
+// rankingRate is expectedRate for choosing between peers. From four times
+// fastLink on, faster is not closer: a busy device measures one and the same
+// connection at 100 MB/s and at 800.
+func (e *Engine) rankingRate(peer Peer) float64 {
+	return min(e.expectedRate(peer), slowerBy*fastLink)
+}
+
 // noteLinkRate records a transfer with a peer: bytes in d.
 func (e *Engine) noteLinkRate(peer Peer, bytes int64, d time.Duration) {
 	e.recordLinkRate(peer, bytes, d, minMeasureTime)
@@ -165,7 +172,7 @@ func (e *Engine) OrderBySpeed(peers []Peer) []Peer {
 	out := append([]Peer(nil), peers...)
 	rates := make(map[string]float64, len(out))
 	for _, p := range out {
-		rates[p.ID] = e.expectedRate(p)
+		rates[p.ID] = e.rankingRate(p)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return rates[out[i].ID] > rates[out[j].ID] })
 	given := make(map[string]int, len(peers))
@@ -308,12 +315,12 @@ func (e *Engine) waitForPull(ctx context.Context, finished <-chan struct{}, game
 // save, the sync should wait for it before going on: it is a close device,
 // and a much slower one is still to come.
 func (e *Engine) waitsForClose(peers []Peer, i int) bool {
-	r := e.expectedRate(peers[i])
+	r := e.rankingRate(peers[i])
 	if r < fastLink {
 		return false
 	}
 	for _, p := range peers[i+1:] {
-		if e.expectedRate(p)*slowerBy <= r {
+		if e.rankingRate(p)*slowerBy <= r {
 			return true
 		}
 	}
